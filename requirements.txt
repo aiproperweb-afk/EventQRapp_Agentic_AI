@@ -1,0 +1,33 @@
+# ==========================================
+# LGPSM Agentic AI - Python Dependencies
+# Python 3.12+
+# ==========================================
+
+# 1. API server
+fastapi[standard]>=0.115,<1.0
+
+# 2. Agent orchestration and LLM abstractions
+langgraph>=1.0,<2.0
+langchain-core>=1.0,<2.0
+
+# 3. Initial LLM provider: Google Gemini
+langchain-google-genai>=4.0,<5.0
+
+# 4. Persistent LangGraph state in MongoDB
+langgraph-checkpoint-mongodb>=0.5.0,<0.6.0
+pymongo>=4.10,<5.0
+
+# 5. Configuration and environment variables
+pydantic-settings>=2.6,<3.0
+python-dotenv>=1.0,<2.0
+
+# 6. Calling the existing LGPSM Node.js backend
+httpx>=0.27,<1.0
+
+# 7. Bounded retries for transient failures
+tenacity>=9.0,<10.0
+
+# 8. Development and testing
+pytest>=8.0,<10.0
+pytest-asyncio>=0.24,<2.0
+ruff>=0.9,<1.0

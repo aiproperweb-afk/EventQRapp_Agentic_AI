@@ -1,0 +1,19 @@
+from fastapi import FastAPI
+
+from app.api.routes.health import router as health_router
+
+app = FastAPI(
+    title="LGPSM Agent Service",
+    description="AI-powered event creation agent for LGPSM.",
+    version="0.1.0",
+)
+
+app.include_router(health_router, prefix="/api")
+
+
+@app.get("/", tags=["Root"])
+async def root() -> dict[str, str]:
+    return {
+        "service": "LGPSM Agent Service",
+        "docs": "/docs",
+    }
