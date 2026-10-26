@@ -10,7 +10,6 @@ from app.services.agent_service import AgentService
 from app.services.thread_service import ThreadService
 from tests.persistence.fakes import FakeCollection
 
-
 def test_event_agent_state_can_be_constructed() -> None:
     state: EventAgentState = {
         "thread_id": "thread-1",
