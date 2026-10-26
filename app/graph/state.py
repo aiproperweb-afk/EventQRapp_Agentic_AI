@@ -45,6 +45,7 @@ class EventAgentState(TypedDict, total=False):
     approval: dict[str, Any]
     event_id: str | None
     execution: dict[str, Any]
+    node_trace: list[str]
     errors: Annotated[list[str], operator.add]
     iteration: int
     status: str

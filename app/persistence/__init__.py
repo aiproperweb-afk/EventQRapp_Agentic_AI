@@ -1,1 +1,1 @@
-"""Persistence integration area; implementation is deferred."""
+"""MongoDB checkpoint and repository integrations."""

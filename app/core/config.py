@@ -41,6 +41,10 @@ class Settings(BaseSettings):
         le=60,
     )
 
+    # MongoDB persistence
+    mongo_uri: str = "mongodb://localhost:27017"
+    mongo_database_name: str = "lgpsm_agent"
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

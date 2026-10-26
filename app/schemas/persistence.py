@@ -1,0 +1,61 @@
+"""Typed records stored by agent persistence repositories."""
+
+from datetime import UTC, datetime
+from typing import Any, Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, Field
+
+
+def utc_now() -> datetime:
+    """Return a timezone-aware UTC timestamp."""
+    return datetime.now(UTC)
+
+
+class AgentThread(BaseModel):
+    """A conversation thread and its owning user."""
+
+    thread_id: str
+    user_id: str
+    status: Literal["active", "completed", "archived"] = "active"
+    event_id: str | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
+class AgentMessage(BaseModel):
+    """A persisted message belonging to a conversation thread."""
+
+    message_id: str = Field(default_factory=lambda: str(uuid4()))
+    thread_id: str
+    content: str
+    role: Literal["system", "user", "assistant", "tool"]
+    timestamp: datetime = Field(default_factory=utc_now)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentRun(BaseModel):
+    """Execution metadata for one invocation of an agent graph."""
+
+    run_id: str = Field(default_factory=lambda: str(uuid4()))
+    thread_id: str
+    status: Literal["running", "completed", "failed"] = "running"
+    node_trace: list[str] = Field(default_factory=list)
+    usage: dict[str, Any] = Field(default_factory=dict)
+    errors: list[str] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+    completed_at: datetime | None = None
+
+
+class AgentApproval(BaseModel):
+    """An approval request and its associated plan or publish snapshot."""
+
+    approval_id: str = Field(default_factory=lambda: str(uuid4()))
+    thread_id: str
+    approval_type: Literal["PLAN", "PUBLISH"]
+    snapshot: dict[str, Any]
+    status: Literal["pending", "approved", "rejected"] = "pending"
+    decider: str | None = None
+    timestamp: datetime = Field(default_factory=utc_now)
+    decided_at: datetime | None = None

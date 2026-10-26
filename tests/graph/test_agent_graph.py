@@ -1,8 +1,14 @@
 from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.memory import MemorySaver
 
 from app.graph.graph import build_agent_graph
 from app.graph.state import EventAgentState
+from app.persistence.message_repository import MessageRepository
+from app.persistence.run_repository import RunRepository
+from app.persistence.thread_repository import ThreadRepository
 from app.services.agent_service import AgentService
+from app.services.thread_service import ThreadService
+from tests.persistence.fakes import FakeCollection
 
 
 def test_event_agent_state_can_be_constructed() -> None:
@@ -29,7 +35,13 @@ def test_root_agent_graph_compiles() -> None:
 
 
 def test_root_agent_graph_executes_minimal_invocation() -> None:
-    service = AgentService()
+    thread_repository = ThreadRepository(FakeCollection())
+    service = AgentService(
+        graph=build_agent_graph(checkpointer=MemorySaver()),
+        thread_service=ThreadService(thread_repository),
+        message_repository=MessageRepository(FakeCollection()),
+        run_repository=RunRepository(FakeCollection(), FakeCollection()),
+    )
     state: EventAgentState = {
         "thread_id": "thread-1",
         "user_id": "user-1",
