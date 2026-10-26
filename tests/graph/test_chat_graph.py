@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from langchain_core.messages import AIMessage
 
-from app.graph.chat import build_chat_graph
+from app.graph.conversation.graph import build_chat_graph
 
 
 def test_chat_graph_returns_model_response() -> None:
@@ -13,7 +13,7 @@ def test_chat_graph_returns_model_response() -> None:
     )
 
     with patch(
-        "app.graph.chat.get_chat_model",
+        "app.graph.conversation.nodes.get_chat_model",
         return_value=fake_model,
     ):
         graph = build_chat_graph()
@@ -28,7 +28,7 @@ def test_chat_graph_passes_user_message_to_model() -> None:
     fake_model.invoke.return_value = AIMessage(content="Test response")
 
     with patch(
-        "app.graph.chat.get_chat_model",
+        "app.graph.conversation.nodes.get_chat_model",
         return_value=fake_model,
     ):
         graph = build_chat_graph()

@@ -1,7 +1,7 @@
 
 from fastapi import APIRouter, HTTPException
 
-from app.graph.chat import chat_graph
+from app.graph.conversation.graph import chat_graph
 from app.schemas.chat import ChatRequest, ChatResponse
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
