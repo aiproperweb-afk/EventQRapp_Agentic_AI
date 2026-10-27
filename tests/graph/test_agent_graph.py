@@ -28,7 +28,7 @@ def test_event_agent_state_can_be_constructed() -> None:
 
 
 def test_root_agent_graph_compiles() -> None:
-    graph = build_agent_graph()
+    graph = build_agent_graph(checkpointer=MemorySaver())
 
     assert graph.get_graph().nodes
 

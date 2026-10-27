@@ -1,17 +1,99 @@
+"""Conversation subgraph assembly for Phase 4."""
+
 from langgraph.graph import END, START, StateGraph
 
-from app.graph.conversation.nodes import respond
-from app.graph.state import ChatState
+from app.graph.conversation.nodes import (
+    ask_user,
+    completeness_check,
+    detect_intent,
+    extract_requirements,
+    handle_general_query,
+    handle_manage_sessions,
+    handle_max_iterations,
+    handle_update_event,
+    load_thread,
+    planning_placeholder,
+    respond,
+)
+from app.graph.conversation.routing import (
+    route_by_completeness,
+    route_by_intent,
+)
+from app.graph.state import ChatState, EventAgentState
 
 
+def build_conversation_graph(checkpointer=None):
+    """Build and compile the Phase 4 Conversation Subgraph."""
+    graph = StateGraph(EventAgentState)
+
+    # Core nodes
+    graph.add_node("load_thread", load_thread)
+    graph.add_node("detect_intent", detect_intent)
+    graph.add_node("extract_requirements", extract_requirements)
+    graph.add_node("completeness_check", completeness_check)
+    graph.add_node("ask_user", ask_user)
+
+    # Intent placeholders
+    graph.add_node("handle_general_query", handle_general_query)
+    graph.add_node("handle_update_event", handle_update_event)
+    graph.add_node("handle_manage_sessions", handle_manage_sessions)
+
+    # Boundary and safety nodes
+    graph.add_node("planning_placeholder", planning_placeholder)
+    graph.add_node("handle_max_iterations", handle_max_iterations)
+
+    # Edges
+    graph.add_edge(START, "load_thread")
+    graph.add_edge("load_thread", "detect_intent")
+
+    # Intent routing
+    graph.add_conditional_edges(
+        "detect_intent",
+        route_by_intent,
+        {
+            "extract_requirements": "extract_requirements",
+            "handle_update_event": "handle_update_event",
+            "handle_manage_sessions": "handle_manage_sessions",
+            "handle_general_query": "handle_general_query",
+        },
+    )
+
+    # Creation flow: extraction -> completeness
+    graph.add_edge("extract_requirements", "completeness_check")
+
+    # Completeness routing: loop or transition to planning placeholder
+    graph.add_conditional_edges(
+        "completeness_check",
+        route_by_completeness,
+        {
+            "planning_placeholder": "planning_placeholder",
+            "ask_user": "ask_user",
+            "handle_max_iterations": "handle_max_iterations",
+        },
+    )
+
+    # Clarification loop: user answer routes back to extract_requirements
+    graph.add_edge("ask_user", "extract_requirements")
+
+    # Terminations
+    graph.add_edge("planning_placeholder", END)
+    graph.add_edge("handle_general_query", END)
+    graph.add_edge("handle_update_event", END)
+    graph.add_edge("handle_manage_sessions", END)
+    graph.add_edge("handle_max_iterations", END)
+
+    return graph.compile(checkpointer=checkpointer)
+
+
+# -------------------------------------------------------------------------
+# Backward Compatibility: legacy chat graph for /api/chat endpoint
+# -------------------------------------------------------------------------
 def build_chat_graph():
     """Build and compile the existing minimal chat graph."""
     graph = StateGraph(ChatState)
-
     graph.add_node("respond", respond)
     graph.add_edge(START, "respond")
     graph.add_edge("respond", END)
-
     return graph.compile()
 
 
