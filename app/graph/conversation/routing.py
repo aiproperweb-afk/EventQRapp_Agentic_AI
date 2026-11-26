@@ -5,6 +5,14 @@ from app.graph.state import EventAgentState
 from app.schemas.requirements import IntentCategory
 
 
+def route_by_policy(state: EventAgentState) -> str:
+    """After the policy check: refused requests end there; during questions, a refused answer is not read and the question is repeated."""
+    answering = bool(state.get("missing_fields"))
+    if state.get("restricted_only"):
+        return "completeness_check" if answering else "handle_restricted"
+    return "extract_requirements" if answering else "detect_intent"
+
+
 def route_by_intent(state: EventAgentState) -> str:
     """Route according to the detected intent.
 

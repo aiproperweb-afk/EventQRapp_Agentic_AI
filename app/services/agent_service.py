@@ -12,8 +12,13 @@ from app.graph.state import EventAgentState
 from app.persistence.message_repository import MessageRepository
 from app.persistence.run_repository import RunRepository
 from app.persistence.thread_repository import ThreadRepository
+from app.services.agent_replies import build_reply
+from app.services.platform import Platform, use_platform
+from app.services.privacy import privacy_notice, redact
 from app.services.thread_service import ThreadService
 from app.utils.errors import PersistenceUnavailableError
+
+_UNAVAILABLE = "The agent database cannot be reached. Check AGENT_MONGO_URI and that MongoDB is running."
 
 
 class AgentService:
@@ -54,23 +59,46 @@ class AgentService:
         self,
         state: EventAgentState,
         config: RunnableConfig | None = None,
+        platform: Platform | None = None,
     ) -> EventAgentState:
         """Run one turn of a thread and persist its thread, message, and run state.
 
         `user_id` must come from the caller's authentication, never from the conversation. When the thread is waiting for an answer,
         `user_request` is that answer and the same workflow continues; otherwise it starts a new run on the thread.
+        `platform` is how this run reads the backend as the signed-in user; without it the offline platform is used.
         """
         user_id = state.get("user_id")
         if not user_id:
             raise ValueError("An authenticated user_id is required.")
         thread_id = state.get("thread_id") or str(uuid4())
         invocation_state = {**state, "thread_id": thread_id, "user_id": user_id}
+        # sensitive details are removed here, before the message is stored, checkpointed or shown to the model
+        removed: list[str] = []
+        if invocation_state.get("user_request"):
+            invocation_state["user_request"], removed = redact(invocation_state["user_request"])
         try:
-            return self._run(thread_id, user_id, invocation_state, config)
+            with use_platform(platform):
+                result = self._run(thread_id, user_id, invocation_state, config, privacy_notice(removed) if removed else "")
         except ConnectionFailure as exc:
-            raise PersistenceUnavailableError(
-                "The agent database cannot be reached. Check AGENT_MONGO_URI and that MongoDB is running."
-            ) from exc
+            raise PersistenceUnavailableError(_UNAVAILABLE) from exc
+        return result
+
+    def read(self, thread_id: str, user_id: str) -> dict[str, Any] | None:
+        """Where a thread of this user stands, with its messages; None when they have no such thread."""
+        try:
+            if self.thread_service.get(thread_id, user_id) is None:
+                return None
+            graph = self.graph if self.graph is not None else get_agent_graph()
+            config = {"configurable": {"thread_id": thread_id}}
+            snapshot = graph.get_state(config)
+            state = dict(snapshot.values)
+            interrupts = [i for task in snapshot.tasks for i in task.interrupts]
+            if interrupts:
+                state = {**state, **self._paused_state(graph, config), "status": "needs_input", "__interrupt__": interrupts}
+            state["history"] = self.message_repository.list_for_thread(thread_id)
+            return state
+        except ConnectionFailure as exc:
+            raise PersistenceUnavailableError(_UNAVAILABLE) from exc
 
     @staticmethod
     def _paused_state(graph: Any, config: dict[str, Any]) -> dict[str, Any]:
@@ -81,7 +109,7 @@ class AgentService:
                 return dict(values)
         return {}
 
-    def _run(self, thread_id: str, user_id: str, invocation_state: dict[str, Any], config: RunnableConfig | None) -> EventAgentState:
+    def _run(self, thread_id: str, user_id: str, invocation_state: dict[str, Any], config: RunnableConfig | None, safety: str) -> EventAgentState:
         # refuses a thread that belongs to someone else before anything is read or written
         self.thread_service.get_or_create(
             thread_id,
@@ -117,10 +145,11 @@ class AgentService:
             interrupts = result.get("__interrupt__")
             if interrupts:
                 result = {**result, **self._paused_state(graph, invocation_config), "status": "needs_input"}
-            for interrupt in interrupts or []:
-                value = interrupt.value if isinstance(interrupt.value, dict) else {}
-                if value.get("question"):
-                    self.message_repository.create(thread_id, value["question"], "assistant", {"type": value.get("type")})
+            if safety:
+                result = {**result, "privacy_notice": safety}
+            if result.get("status"):
+                reply = build_reply(thread_id, result)
+                self.message_repository.create(thread_id, reply.reply, "assistant", {"status": reply.status})
             # while paused, the checkpoint (not the returned value) holds everything the subgraph has done so far
             self.run_repository.update(
                 run_id,

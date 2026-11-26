@@ -2,22 +2,45 @@
 
 Python service for LGPSM, built with FastAPI and LangGraph.
 
-## What works today (playbook version 2, phases 1–5)
+## What works today (playbook version 2, phases 1–6)
 
 - **Root graph:** conversation subgraph, then planning subgraph once the requirements are complete.
-- **Conversation:** intent detection, requirement extraction, completeness check, clarification with interrupt/resume on the same
-  thread. A model's value is kept only when the user's own words support it; a rule-based reading fills gaps and is the fallback.
-- **Required details** (as in Add Event): title, category, date, location, host name, 10-digit contact number.
-- **Planning:** one typed `EventPlan` following the platform's rules: entry session, invitation type, RSVP, and the price. Every
-  value records whether the user confirmed it or the agent suggested it, and suggestions are listed as assumptions.
-- **Price:** set only by the administrator. The plan shows it (platform default ₹3 per invitation + 18% GST until the agent reads
-  the organizer's own figures in phase 6); a price from the user is never applied. There are no ticket tiers and no capacity.
+- **Conversation:** intent detection, requirement extraction, platform matching, completeness check, clarification with
+  interrupt/resume on the same thread. A model's value is kept only when the user's own words support it; a rule-based reading
+  fills gaps and is the fallback.
+- **Required details** (as in Add Event): title, category (and its kind when it has kinds), date, location, host name, 10-digit
+  contact number; administrators also name the organizer.
+- **Planning:** one typed `EventPlan` following the platform's rules: category ids, entry session, invitation type, RSVP and the
+  price. Every value records whether the user confirmed it or the agent suggested it, and suggestions are listed as assumptions.
+- **Platform reads:** as the signed-in user: profile, categories, the administrator's switches, price and GST, organizers.
+- **Price:** set only by the administrator and never taken from the user. There are no ticket tiers and no capacity.
+- **Restrictions:** the assistant only plans new events. Payments and billing, passwords, personal data, accounts, invitations,
+  existing events, staff and settings are refused with the steps to do it yourself. Sensitive details typed by a user are removed
+  before anything keeps them, and the backend client can make only a fixed list of reads. See `design/ARCHITECTURE.md` 2.4.
 - **Persistence:** MongoDB checkpoints and agent records (threads, messages, runs, approvals), one active run per thread.
-- **HTTP:** `POST /api/chat` (plain model chat) and `GET /api/health`.
 
-Not built yet: sign-in, agent API and platform reads (6), validation and sessions (7), approval (8), write tools (9), execution
-(10), chat screens (11), hardening (12). **The agent flow has no HTTP endpoint yet** because there is no sign-in to take the user
-from; call `AgentService` from code or the notebooks.
+Not built yet: further validation and session suggestions (7), approval (8), write tools (9), execution (10), chat screens (11),
+hardening (12). **Nothing is created on the platform yet:** the agent only reads from the backend.
+
+## HTTP API
+
+All agent routes need `Authorization: Bearer <LGPSM access token>`. The token is checked by asking the backend who it belongs to;
+it is never stored or logged.
+
+| Request | Purpose |
+|---|---|
+| `POST /api/agent/threads` `{"message": "...", "organizer_id": "..."}` | Start a conversation (`organizer_id` is optional, administrators only) |
+| `POST /api/agent/threads/{thread_id}/messages` | Answer a question, or ask something new |
+| `GET /api/agent/threads/{thread_id}` | Where it stands, with the messages |
+| `GET /api/health` | Health check |
+| `POST /api/chat` | Old plain model chat, without sign-in or restrictions. **Off** unless `AGENT_ENABLE_PLAIN_CHAT=true`; local development only |
+
+The reply holds `thread_id`, `status`, `reply` (text to show), `intent`, `missing_fields`, `questions`, `plan`, `error` and `restricted`.
+Errors: 401 sign in again, 403 not allowed (check-in staff cannot create events), 404 not your conversation, 409 previous message
+still running, 422 invalid request, 429 too many requests, 503 backend or database unavailable.
+
+**Where the backend is:** `AGENT_LGPSM_BACKEND_BASE_URL`. The default is the deployed server; point it at a local or test backend
+while developing, because users' tokens are sent there.
 
 ## Design documents
 
@@ -35,13 +58,16 @@ from app.services.agent_service import agent_service
 result = agent_service.invoke({"thread_id": "t1", "user_id": "<authenticated user id>", "user_request": "Host an AI Summit in Goa"})
 ```
 
+Without a `platform` argument the agent cannot ask the backend: the category stays unmatched and the price is marked as assumed.
+
 | `status` | Meaning |
 |---|---|
 | `needs_input` | Paused; `__interrupt__[0].value` holds `missing_fields`, `questions` and `question`. Send the answer on the same thread. |
 | `plan_ready` | `event_plan` holds the plan. |
 | `planning_failed` | `planning_error` holds `code`, `message`, `fields`, `details`. |
 | `general_query_handled`, `update_event_deferred`, `manage_sessions_deferred` | Not an event-creation request. |
-| `max_iterations_reached` | Five rounds did not complete the requirements. |
+| `max_iterations_reached` | Eight rounds did not complete the requirements. |
+| `not_permitted` | The request is something the assistant does not do; `reply` says why and gives the steps. |
 
 Run records are `waiting` (paused for an answer), `completed` or `failed`. A new request after a finished one starts with empty
 requirements. `user_id` is required and must come from authentication, never from the conversation.
@@ -54,9 +80,9 @@ requirements. `user_id` is required and must come from authentication, never fro
 - `app/schemas/`: requirement, plan, chat and persistence models.
 - `app/prompts/`: prompts (intent, extraction, planning; the rest are placeholders).
 - `app/persistence/`: MongoDB checkpointer, repositories and indexes.
-- `app/services/`: model access, billing rates, agent, thread and approval services.
+- `app/services/`: model access, platform access, policy and privacy rules, billing rates, API replies, agent, thread and approval services.
 - `app/utils/`: date, time and phone reading, errors.
-- `app/tools/`: placeholders for backend and MCP tools.
+- `app/tools/custom/`: the backend client and read tools (event write tools are later phases); `app/tools/mcp/`: placeholders.
 - `design/`: architecture, playbook and the target workflow.
 - `tests/`, `notebooks/`.
 
@@ -72,6 +98,8 @@ Needs for the real flow: MongoDB (`AGENT_MONGO_URI`) and Ollama with `AGENT_LLM_
 ```bash
 pytest                                                   # no model or database needed
 AGENT_TEST_MONGO_URI=mongodb://localhost:27017 pytest    # adds the database tests (throw-away database, dropped afterwards)
+# also runs the real backend locally in test mode (its .env is not read) and checks the read tools against it
+AGENT_TEST_BACKEND_DIR=../Project/Backend/LGPSM-backend AGENT_TEST_MONGO_URI=mongodb://localhost:27017 pytest
 ruff check app tests
 ```
 

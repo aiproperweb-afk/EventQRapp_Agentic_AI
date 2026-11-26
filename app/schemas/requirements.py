@@ -51,7 +51,7 @@ class SessionRequirement(BaseModel):
 
 # what Add Event needs before an event can be created
 REQUIRED_EVENT_FIELDS = ("title", "category", "date", "location", "host_name", "contact_number")
-_TEXT_FIELDS = ("title", "category", "date", "time", "location", "host_name", "contact_number", "description")
+_TEXT_FIELDS = ("title", "category", "subcategory", "date", "time", "location", "host_name", "contact_number", "organizer_name", "description")
 
 
 class EventRequirements(BaseModel):
@@ -63,6 +63,7 @@ class EventRequirements(BaseModel):
 
     title: str | None = Field(default=None, description="Title or name of the event")
     category: str | None = Field(default=None, description="Event category or type, e.g. Conference, Workshop, Concert, Meetup")
+    subcategory: str | None = Field(default=None, description="The kind of event within the category")
     date: str | None = Field(default=None, description="Date, dates, or schedule of the event")
     time: str | None = Field(default=None, description="Start and end time of the event, as the user wrote it")
     location: str | None = Field(default=None, description="City, venue, or geographic location")
@@ -75,6 +76,11 @@ class EventRequirements(BaseModel):
     rsvp: bool | None = Field(default=None, description="Whether guests are asked to accept or decline")
     description: str | None = Field(default=None, description="General event description or theme")
     ticket_price_mentioned: bool = Field(default=False, description="The user talked about ticket prices (which cannot be set)")
+    organizer_name: str | None = Field(default=None, description="Administrators only: the organizer the event is for")
+    # platform ids: filled in by matching against the platform, never read from the user or the model
+    category_id: str | None = None
+    subcategory_id: str | None = None
+    organizer_id: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -148,7 +154,7 @@ class EventRequirements(BaseModel):
         combined = self.model_dump()
         incoming = other.model_dump(exclude_unset=True)
 
-        for key in (*_TEXT_FIELDS, "expected_guests", "session_count", "invitation_type", "rsvp"):
+        for key in (*_TEXT_FIELDS, "expected_guests", "session_count", "invitation_type", "rsvp", "category_id", "subcategory_id", "organizer_id"):
             inc_val = incoming.get(key)
             if inc_val is not None:
                 combined[key] = inc_val
@@ -161,6 +167,9 @@ class EventRequirements(BaseModel):
         combined["sessions"] = list(existing_sessions.values())
 
         combined["ticket_price_mentioned"] = self.ticket_price_mentioned or other.ticket_price_mentioned
+        # a newly named organizer has to be found again
+        if other.organizer_name and other.organizer_name != self.organizer_name and not other.organizer_id:
+            combined["organizer_id"] = None
 
         return EventRequirements.model_validate(combined)
 

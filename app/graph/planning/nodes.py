@@ -6,6 +6,7 @@ itself is recorded as a suggestion and listed under the plan's assumptions.
 
 import re
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -24,8 +25,9 @@ from app.schemas.plan import (
     requirement_problems,
 )
 from app.schemas.requirements import EventRequirements, get_missing_fields
-from app.services.billing_rates import get_billing_rates, price_for
+from app.services.billing_rates import BillingRates, default_rates, price_for
 from app.services.llm import get_chat_model
+from app.services.platform import current_platform
 from app.utils.dates import resolve_dates, resolve_times
 
 REFINEMENT_ATTEMPTS = 2
@@ -120,7 +122,10 @@ def _sessions(req: EventRequirements, start: datetime, end: datetime, assumption
     return sessions
 
 
-def _rsvp(req: EventRequirements, invitation_type: str, start: datetime, today: date, assumptions: list[str]) -> tuple[dict[str, Any], Source]:
+def _rsvp(req: EventRequirements, invitation_type: str, start: datetime, today: date, allowed: bool, assumptions: list[str]) -> tuple[dict[str, Any], Source]:
+    if not allowed:
+        assumptions.append("RSVP is switched off by the administrator, so guests are not asked to accept or decline.")
+        return {"enabled": False, "last_date": None}, Source.SUGGESTED
     if invitation_type == "PRINT":
         assumptions.append("A print-only event has no RSVP.")
         return {"enabled": False, "last_date": None}, Source.USER
@@ -131,15 +136,43 @@ def _rsvp(req: EventRequirements, invitation_type: str, start: datetime, today: 
     return {"enabled": True, "last_date": last}, Source.SUGGESTED
 
 
-def _billing(req: EventRequirements, user_id: str | None, assumptions: list[str]) -> dict[str, Any]:
-    rates = get_billing_rates(user_id)
+def read_platform(state: EventAgentState) -> dict[str, Any]:
+    """What the administrator has set for this event's organizer: the switches and the price."""
+    platform = current_platform()
+    organizer_id = (state.get("requirements") or {}).get("organizer_id")
+    features = platform.features()
+    rates = platform.price(organizer_id)
+    return {
+        "platform": {
+            "rsvp_enabled": features.rsvp, "food_enabled": features.food_preference, "features_known": features.known,
+            "rate_per_invitee": str(rates.rate_per_invitee), "gst_percent": str(rates.gst_percent),
+            "rate_source": rates.rate_source, "gst_source": rates.gst_source,
+        },
+        "node_trace": ["read_platform"],
+    }
+
+
+def _rates(snapshot: dict[str, Any]) -> BillingRates:
+    if "rate_per_invitee" not in snapshot:
+        return default_rates()
+    return BillingRates(Decimal(snapshot["rate_per_invitee"]), Decimal(snapshot["gst_percent"]), snapshot["rate_source"], snapshot["gst_source"])
+
+
+def _billing(req: EventRequirements, rates: BillingRates, assumptions: list[str]) -> dict[str, Any]:
     price = f"₹{rates.rate_per_invitee} per invitation + {rates.gst_percent}% GST"
-    estimate: dict[str, Any] = {"rate_per_invitee": rates.rate_per_invitee, "gst_percent": rates.gst_percent, "rate_source": rates.source}
+    estimate: dict[str, Any] = {
+        "rate_per_invitee": rates.rate_per_invitee, "gst_percent": rates.gst_percent,
+        "rate_source": rates.rate_source, "gst_source": rates.gst_source,
+    }
     if req.expected_guests:
         subtotal, gst, total = price_for(req.expected_guests, rates)
         estimate.update(expected_guests=req.expected_guests, subtotal=subtotal, gst=gst, total=total)
         assumptions.append(f"Estimated cost for {req.expected_guests} invitations: ₹{total} ({price}).")
-    note = " This is the platform's default; your own rate is set by the administrator." if rates.source == "platform_default" else ""
+    note = ""
+    if rates.rate_source == "assumed_default":
+        note = " The rate shown is the platform's usual one: your own rate, set by the administrator, could not be read."
+    if rates.gst_source == "assumed_default":
+        note += " The GST shown is the usual rate and could not be confirmed."
     assumptions.append(f"Creating the event is free. Each invitation sent or card downloaded is billed at {price}, paid before it goes out.{note}")
     if req.ticket_price_mentioned:
         assumptions.append("Ticket prices cannot be set: the administrator sets the price per invitation.")
@@ -161,10 +194,14 @@ def draft_plan(state: EventAgentState) -> dict[str, Any]:
     invitation_type = req.invitation_type or "DIGITAL"
     if not req.invitation_type:
         assumptions.append("Invitations are sent digitally (email and WhatsApp); printed cards can be chosen instead.")
-    rsvp, rsvp_source = _rsvp(req, invitation_type, start, today, assumptions)
+    snapshot = state.get("platform") or {}
+    rsvp, rsvp_source = _rsvp(req, invitation_type, start, today, snapshot.get("rsvp_enabled", True), assumptions)
+    if snapshot and not snapshot.get("features_known"):
+        assumptions.append("The administrator's event settings could not be read; RSVP is assumed to be available.")
     assumptions.append("The standard invitation card is used.")
-    assumptions.append("The category is not yet matched to the platform's catalogue.")
-    billing = _billing(req, state.get("user_id"), assumptions)
+    if not req.category_id:
+        assumptions.append("The category is not yet matched to the platform's catalogue.")
+    billing = _billing(req, _rates(snapshot), assumptions)
     assumptions.append("The event is live as soon as it is created. Guests receive nothing until invitations are sent from the app.")
 
     provenance = {name: Source.USER for name in ("title", "category", "location", "date", "host_name", "contact_number")}
@@ -181,7 +218,11 @@ def draft_plan(state: EventAgentState) -> dict[str, Any]:
         "version": 2,
         "title": req.title,
         "description": req.description,
-        "category": {"name": req.category},
+        "category": {
+            "name": req.category, "category_id": req.category_id, "subcategory": req.subcategory if req.subcategory_id else None,
+            "subcategory_id": req.subcategory_id, "status": "resolved" if req.category_id else "unresolved",
+        },
+        "organizer": {"organizer_id": req.organizer_id, "name": req.organizer_name} if req.organizer_id else None,
         "location": {"name": req.location},
         "host": {"name": req.host_name, "contact_number": req.contact_number},
         "schedule": {"start": start, "end": end, "time_zone": settings.default_time_zone},

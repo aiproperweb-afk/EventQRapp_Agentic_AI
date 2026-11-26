@@ -19,6 +19,7 @@ NOTEBOOKS = (
     ("phase3_persistence.ipynb", "Phase 3: checkpoints, resume, locks"),
     ("phase4_conversation.ipynb", "Phase 4: conversation subgraph"),
     ("phase5_planning.ipynb", "Phase 5: planning subgraph"),
+    ("phase6_connect.ipynb", "Phase 6: sign-in, platform reads and restrictions"),
 )
 
 
@@ -67,13 +68,30 @@ def memory_service(checkpointer: Any = None, like: Any = None) -> Any:
     )
 
 
-def turn(service: Any, thread_id: str, text: str) -> dict[str, Any]:
+def sample_platform(who: str = "organizer", organizer_id: str | None = None, backend: Any = None) -> tuple[Any, Any]:
+    """(a signed-in platform, the stand-in backend answering it). The stand-in is the one the tests use: nothing leaves this machine.
+
+    `who` is "organizer", "other" or "admin"; an administrator may pass the chosen organizer's id.
+    """
+    from app.services.platform import BackendPlatform
+    from app.tools.custom.backend import BackendClient
+    from app.tools.custom.user import get_current_user
+    from tests.fake_backend import FakeBackend
+
+    backend = backend or FakeBackend()
+    client = BackendClient(f"{who}-token", base_url="http://backend.sample", transport=backend.transport)
+    return BackendPlatform(client, get_current_user(client), organizer_id), backend
+
+
+def turn(service: Any, thread_id: str, text: str, platform: Any = None) -> dict[str, Any]:
     """Send one message on a thread and print what the agent did."""
-    result = service.invoke({"thread_id": thread_id, "user_id": "notebook-user", "user_request": text})
+    user_id = platform.user.user_id if platform else "notebook-user"
+    result = service.invoke({"thread_id": thread_id, "user_id": user_id, "user_request": text}, platform=platform)
     print(f"you    > {text}")
+    from app.services.agent_replies import build_reply
+
     print(f"status > {result.get('status')}   intent: {result.get('intent')}")
-    if result.get("__interrupt__"):
-        print("agent  > " + result["__interrupt__"][0].value["question"].replace("\n", "\n         "))
+    print("agent  > " + build_reply(thread_id, result).reply.replace("\n", "\n         "))
     known = {k: v for k, v in (result.get("requirements") or {}).items() if v}
     if known:
         print(f"known  > {known}")
@@ -95,7 +113,8 @@ def show_plan(plan: dict[str, Any]) -> None:
     schedule, bill, rsvp = plan["schedule"], plan["billing"], plan["rsvp"]
     rows = [
         ["Title", plan["title"], sources["title"]],
-        ["Category", f"{plan['category']['name']} ({plan['category']['status']})", sources["category"]],
+        ["Category", " > ".join(filter(None, (plan["category"]["name"], plan["category"]["subcategory"]))) + f" ({plan['category']['status']})", sources["category"]],
+        *([["Organizer", plan["organizer"]["name"] or plan["organizer"]["organizer_id"], "from the sign-in or the administrator's choice"]] if plan.get("organizer") else []),
         ["Location", plan["location"]["name"], sources["location"]],
         ["Host", f"{plan['host']['name']}, {plan['host']['contact_number']}", f"{sources['host_name']}, number: {sources['contact_number']}"],
         ["Starts", schedule["start"], f"date: {sources['date']}, time: {sources['start_time']}"],
@@ -107,7 +126,7 @@ def show_plan(plan: dict[str, Any]) -> None:
     ]
     rows += [["Session", f"{s['title']}: {s['start']} to {s['end']}", f"{s['source']}, time: {s['time_source']}"] for s in plan["sessions"]]
     price = f"₹{bill['rate_per_invitee']} per invitation + {bill['gst_percent']}% GST"
-    rows.append(["Price (set by the administrator)", price, bill["rate_source"]])
+    rows.append(["Price (set by the administrator)", price, f"rate: {bill['rate_source']}, GST: {bill['gst_source']}"])
     if bill["expected_guests"]:
         rows.append(["Estimated cost", f"{bill['expected_guests']} invitations: ₹{bill['subtotal']} + ₹{bill['gst']} GST = ₹{bill['total']}", sources["expected_guests"]])
     table(["Value", "Planned", "Source"], rows)

@@ -1,0 +1,77 @@
+"""The event assistant: start a conversation, answer its questions, and read where it stands.
+
+Identity and role come only from the backend's answer about the caller's token. A thread belongs to one user; anyone else is told it
+does not exist.
+"""
+
+from typing import Annotated
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Path
+
+from app.api.deps import SignedIn, backend_failure, get_agent_service, signed_in
+from app.persistence.run_repository import ThreadRunConflictError
+from app.schemas.agent import AgentMessageRequest, AgentReply, AgentThreadView
+from app.services.agent_replies import build_reply
+from app.services.agent_service import AgentService
+from app.services.platform import BackendPlatform
+from app.tools.custom.backend import BackendError
+from app.utils.errors import PersistenceUnavailableError
+
+router = APIRouter(prefix="/agent", tags=["Event assistant"])
+_NOT_FOUND = "Conversation not found."
+Who = Annotated[SignedIn, Depends(signed_in)]
+Agent = Annotated[AgentService, Depends(get_agent_service)]
+ThreadId = Annotated[str, Path(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9-]+$")]
+
+
+def _turn(service: AgentService, who: SignedIn, thread_id: str, request: AgentMessageRequest) -> AgentReply:
+    if request.organizer_id and who.user.role != "ADMIN" and request.organizer_id != who.user.user_id:
+        raise HTTPException(403, "You can only create your own events.")
+    platform = BackendPlatform(who.client, who.user, request.organizer_id if who.user.role == "ADMIN" else None)
+    try:
+        state = service.invoke(
+            {"thread_id": thread_id, "user_id": who.user.user_id, "user_request": request.message},
+            platform=platform,
+        )
+    except PermissionError:
+        raise HTTPException(404, _NOT_FOUND) from None
+    except ThreadRunConflictError:
+        raise HTTPException(409, "The previous message is still being worked on.") from None
+    except BackendError as exc:
+        raise backend_failure(exc) from None
+    except PersistenceUnavailableError:
+        raise HTTPException(503, "The event assistant cannot save conversations right now.") from None
+    return build_reply(thread_id, state)
+
+
+@router.post("/threads", response_model=AgentReply, status_code=201)
+def start_thread(request: AgentMessageRequest, who: Who, service: Agent) -> AgentReply:
+    """Start a conversation with its first message."""
+    return _turn(service, who, str(uuid4()), request)
+
+
+def _own_state(service: AgentService, who: SignedIn, thread_id: str) -> dict:
+    try:
+        state = service.read(thread_id, who.user.user_id)
+    except PersistenceUnavailableError:
+        raise HTTPException(503, "The event assistant cannot read conversations right now.") from None
+    if state is None:
+        raise HTTPException(404, _NOT_FOUND)
+    return state
+
+
+@router.post("/threads/{thread_id}/messages", response_model=AgentReply)
+def continue_thread(request: AgentMessageRequest, thread_id: ThreadId, who: Who, service: Agent) -> AgentReply:
+    """Answer the assistant's question, or make a new request in the same conversation."""
+    _own_state(service, who, thread_id)
+    return _turn(service, who, thread_id, request)
+
+
+@router.get("/threads/{thread_id}", response_model=AgentThreadView)
+def read_thread(thread_id: ThreadId, who: Who, service: Agent) -> AgentThreadView:
+    """Where the conversation stands, with its messages (for reopening it)."""
+    state = _own_state(service, who, thread_id)
+    reply = build_reply(thread_id, state)
+    history = [{"role": m["role"], "content": m["content"]} for m in state.get("history", [])]
+    return AgentThreadView(**reply.model_dump(), history=history)

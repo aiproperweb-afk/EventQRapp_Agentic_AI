@@ -56,18 +56,18 @@ def test_billing_is_the_administrators_price_per_invitation_plus_gst() -> None:
     without_count = made(COMPLETE)
 
     bill = plan.billing
-    assert (bill.rate_per_invitee, bill.gst_percent, bill.rate_source) == (Decimal(3), Decimal(18), "platform_default")
+    assert (bill.rate_per_invitee, bill.gst_percent, bill.rate_source, bill.gst_source) == (Decimal(3), Decimal(18), "assumed_default", "assumed_default")
     assert (bill.subtotal, bill.gst, bill.total) == (Decimal("3600.00"), Decimal("648.00"), Decimal("4248.00"))
     assert plan.provenance["expected_guests"] == Source.USER
     assert without_count.billing.total is None
-    assert any("₹3 per invitation + 18% GST" in a and "set by the administrator" in a for a in without_count.assumptions)
+    assert any("₹3 per invitation + 18% GST" in a and "set by the administrator, could not be read" in a for a in without_count.assumptions)
 
 
 @pytest.mark.parametrize(("guests", "rate", "gst", "expected"), [
     (1, "3", "18", ("3.00", "0.54", "3.54")), (7, "2.5", "18", ("17.50", "3.15", "20.65")), (3, "1.115", "0", ("3.35", "0.00", "3.35")),
 ])
 def test_amounts_are_rounded_like_the_backend_bill(guests: int, rate: str, gst: str, expected: tuple) -> None:
-    amounts = price_for(guests, BillingRates(Decimal(rate), Decimal(gst), "admin_set"))
+    amounts = price_for(guests, BillingRates(Decimal(rate), Decimal(gst), "organizer_rate", "backend"))
 
     assert amounts == tuple(Decimal(v) for v in expected)
 

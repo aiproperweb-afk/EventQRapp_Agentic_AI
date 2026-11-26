@@ -62,8 +62,8 @@ def test_complete_request_goes_through_conversation_and_planning() -> None:
     assert result["status"] == "plan_ready"
     assert result["event_plan"]["title"] == "PyCon India"
     assert result["node_trace"] == [
-        "load_thread", "detect_intent", "extract_requirements", "completeness_check", "planning_placeholder",
-        "receive_requirements", "draft_plan", "refine_plan", "validate_plan",
+        "load_thread", "check_policy", "detect_intent", "extract_requirements", "match_platform", "completeness_check", "planning_placeholder",
+        "receive_requirements", "read_platform", "draft_plan", "refine_plan", "validate_plan",
     ]
 
 
@@ -84,7 +84,7 @@ def test_clarification_pauses_then_the_next_message_continues_the_same_workflow(
     assert second["node_trace"].count("detect_intent") == 1
     assert [r["status"] for r in runs(service)] == ["waiting", "completed"]
     assert runs(service)[1]["node_trace"][-1] == "validate_plan"
-    assert [m["role"] for m in service.message_repository.list_for_thread("thread-1")] == ["user", "assistant", "user"]
+    assert [m["role"] for m in service.message_repository.list_for_thread("thread-1")] == ["user", "assistant", "user", "assistant"]
 
 
 def test_errors_are_recorded_once_and_a_new_request_starts_fresh() -> None:

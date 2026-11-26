@@ -20,6 +20,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.services.billing_rates import GstSource, RateSource
 from app.utils.dates import resolve_dates, resolve_times
 from app.utils.phone import is_valid_phone
 
@@ -50,13 +51,24 @@ class PlanModel(BaseModel):
 class CategoryPlan(PlanModel):
     name: Name
     category_id: str | None = None
+    subcategory: Name | None = None
+    subcategory_id: str | None = None
     status: Literal["unresolved", "resolved"] = "unresolved"
 
     @model_validator(mode="after")
     def resolved_needs_an_id(self) -> "CategoryPlan":
         if (self.status == "resolved") != bool(self.category_id):
             raise ValueError("A category is resolved exactly when it has a category_id from the platform's catalogue.")
+        if bool(self.subcategory_id) != bool(self.subcategory) or (self.subcategory_id and not self.category_id):
+            raise ValueError("A subcategory has both its name and id, inside a resolved category.")
         return self
+
+
+class OrganizerPlan(PlanModel):
+    """Whose event it is (set from the sign-in, or by an administrator choosing an organizer)."""
+
+    organizer_id: str = Field(min_length=1)
+    name: str | None = None
 
 
 class LocationPlan(PlanModel):
@@ -116,7 +128,8 @@ class BillingEstimate(PlanModel):
     currency: Literal["INR"] = "INR"
     rate_per_invitee: Decimal = Field(ge=0)
     gst_percent: Decimal = Field(ge=0, le=50)
-    rate_source: Literal["platform_default", "admin_set"]
+    rate_source: RateSource
+    gst_source: GstSource
     expected_guests: int | None = Field(default=None, gt=0)
     subtotal: Decimal | None = None
     gst: Decimal | None = None
@@ -134,6 +147,7 @@ class EventPlan(PlanModel):
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=TITLE_MIN_LENGTH, max_length=TITLE_MAX_LENGTH)]
     description: str | None = Field(default=None, max_length=DESCRIPTION_MAX_LENGTH)
     category: CategoryPlan
+    organizer: OrganizerPlan | None = None
     location: LocationPlan
     host: HostPlan
     schedule: SchedulePlan

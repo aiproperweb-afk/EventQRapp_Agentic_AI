@@ -4,20 +4,24 @@ from langgraph.graph import END, START, StateGraph
 
 from app.graph.conversation.nodes import (
     ask_user,
+    check_policy,
     completeness_check,
     detect_intent,
     extract_requirements,
     handle_general_query,
     handle_manage_sessions,
     handle_max_iterations,
+    handle_restricted,
     handle_update_event,
     load_thread,
+    match_platform,
     planning_placeholder,
     respond,
 )
 from app.graph.conversation.routing import (
     route_by_completeness,
     route_by_intent,
+    route_by_policy,
 )
 from app.graph.state import ChatState, EventAgentState
 
@@ -28,8 +32,11 @@ def build_conversation_graph(checkpointer=None):
 
     # Core nodes
     graph.add_node("load_thread", load_thread)
+    graph.add_node("check_policy", check_policy)
+    graph.add_node("handle_restricted", handle_restricted)
     graph.add_node("detect_intent", detect_intent)
     graph.add_node("extract_requirements", extract_requirements)
+    graph.add_node("match_platform", match_platform)
     graph.add_node("completeness_check", completeness_check)
     graph.add_node("ask_user", ask_user)
 
@@ -44,7 +51,11 @@ def build_conversation_graph(checkpointer=None):
 
     # Edges
     graph.add_edge(START, "load_thread")
-    graph.add_edge("load_thread", "detect_intent")
+    graph.add_edge("load_thread", "check_policy")
+    graph.add_conditional_edges(
+        "check_policy", route_by_policy, ["detect_intent", "handle_restricted", "extract_requirements", "completeness_check"]
+    )
+    graph.add_edge("handle_restricted", END)
 
     # Intent routing
     graph.add_conditional_edges(
@@ -58,8 +69,9 @@ def build_conversation_graph(checkpointer=None):
         },
     )
 
-    # Creation flow: extraction -> completeness
-    graph.add_edge("extract_requirements", "completeness_check")
+    # Creation flow: extraction -> platform matching -> completeness
+    graph.add_edge("extract_requirements", "match_platform")
+    graph.add_edge("match_platform", "completeness_check")
 
     # Completeness routing: loop or transition to planning placeholder
     graph.add_conditional_edges(
@@ -72,8 +84,8 @@ def build_conversation_graph(checkpointer=None):
         },
     )
 
-    # Clarification loop: user answer routes back to extract_requirements
-    graph.add_edge("ask_user", "extract_requirements")
+    # Clarification loop: every answer is checked against the policy before it is read
+    graph.add_edge("ask_user", "check_policy")
 
     # Terminations
     graph.add_edge("planning_placeholder", END)

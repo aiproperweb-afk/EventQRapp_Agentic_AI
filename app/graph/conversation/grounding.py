@@ -118,6 +118,16 @@ def _rsvp_in(text: str) -> bool | None:
     return not re.search(r"\b(?:no|without|disable|skip)\s+(?:an?\s+)?rsvp\b|\brsvp\s+(?:off|disabled|not\s+needed)\b", text, re.IGNORECASE)
 
 
+def _organizer_in(text: str) -> str | None:
+    """An administrator naming whose event it is ("for organizer Acme", "organizer: asha@example.com")."""
+    match = re.search(
+        r"\b(?:for\s+(?:the\s+)?organi[sz]er|organi[sz]er(?:\s+(?:name|account))?\s*(?:is\b|:))\s*([\w&.@+' -]+?)"
+        r"(?=\s*(?:[,;]|\.(?:\s|$)|$|\s+(?:on|at|in|for|from|with|hosted|contact|phone)\b))",
+        text, re.IGNORECASE,
+    )
+    return match[1].strip() if match else None
+
+
 def read_by_rules(text: str) -> EventRequirements:
     """Rule-based reading of the user's words (fills what the model missed; the fallback when the model fails)."""
     phone = find_phone(text)
@@ -128,6 +138,7 @@ def read_by_rules(text: str) -> EventRequirements:
         "time": find_time_phrase(text),
         "session_count": session_count_in(text),
         "host_name": _host_in(text),
+        "organizer_name": _organizer_in(text),
         "contact_number": phone[1] if phone else None,
         "invitation_type": _invitation_type_in(text),
         "rsvp": _rsvp_in(text),
@@ -162,12 +173,19 @@ def ground(extracted: EventRequirements, text: str) -> EventRequirements:
         "time": find_time_phrase(text),
         "session_count": session_count_in(text),
     }
-    if extracted.host_name and _said(extracted.host_name, text):
+    # whose account the event belongs to is not who hosts it, nor part of its name or place
+    organizer = _organizer_in(text)
+    rest = text.replace(organizer, " ") if organizer else text
+    # a host the user introduced ("hosted by ...") wins over the model's choice of name
+    host = _host_in(text)
+    if host:
+        kept["host_name"] = host
+    elif extracted.host_name and _said(extracted.host_name, rest):
         kept["host_name"] = extracted.host_name
     number = normalise_phone(extracted.contact_number or "")
     if len(number) == 10 and number in re.sub(r"\D", "", text):
         kept["contact_number"] = number
-    if extracted.title and _said(extracted.title, text) and not _is_generic_title(extracted.title):
+    if extracted.title and _said(extracted.title, rest) and not _is_generic_title(extracted.title):
         kept["title"] = extracted.title
     if extracted.category and re.search(rf"\b{re.escape(extracted.category)}\b", text, re.IGNORECASE):
         kept["category"] = extracted.category
@@ -175,7 +193,7 @@ def ground(extracted: EventRequirements, text: str) -> EventRequirements:
         parts = [p.strip() for p in extracted.location.split(",")]
         supported: list[str] = []
         for part in parts:  # "Delhi, India" when only "Delhi" was written keeps "Delhi"
-            if not (_said(part, text) and part.split()[0].lower() not in _NOT_PLACES):
+            if not (_said(part, rest) and part.split()[0].lower() not in _NOT_PLACES):
                 break
             supported.append(part)
         if supported:
@@ -215,7 +233,9 @@ def read_direct_answer(text: str, asked: list[str], found: EventRequirements) ->
         if "contact_number" in asked:  # a wrong length is kept too, so that it is asked about
             return found.model_copy(update={"contact_number": normalise_phone(answer)})
         return found
-    text_fields = [f for f in asked if f in ("title", "location", "category", "host_name")]
+    # the questions that take free text, and the requirement each answer fills
+    answers = {"title": "title", "location": "location", "category": "category", "subcategory": "subcategory", "host_name": "host_name", "organizer": "organizer_name"}
+    text_fields = [f for f in asked if f in answers]
     phone = find_phone(answer)
     if phone and text_fields == ["host_name"] and found.host_name is None:
         # "Priya Sharma, 98765 43210" answers both the host and the number
@@ -226,5 +246,5 @@ def read_direct_answer(text: str, asked: list[str], found: EventRequirements) ->
     nothing_else = all(getattr(found, f) is None for f in ("date", "time", "expected_guests", "contact_number"))
     if len(asked) == 1 and len(text_fields) == 1 and nothing_else and len(answer.split()) <= 8:
         # the reply as a whole is the answer, even when a part of it also looked like something else
-        return found.model_copy(update={text_fields[0]: answer})
+        return found.model_copy(update={answers[text_fields[0]]: answer})
     return found

@@ -157,8 +157,10 @@ def test_complete_request_extraction_and_planning_transition() -> None:
     trace = result["node_trace"]
     assert trace == [
         "load_thread",
+        "check_policy",
         "detect_intent",
         "extract_requirements",
+        "match_platform",
         "completeness_check",
         "planning_placeholder",
     ]

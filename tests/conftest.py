@@ -17,3 +17,11 @@ def offline_model(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     for target in ("app.graph.conversation.nodes.get_chat_model", "app.graph.planning.nodes.get_chat_model"):
         monkeypatch.setattr(target, lambda: model)
     return model
+
+
+@pytest.fixture(autouse=True)
+def no_real_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test may reach a real LGPSM server: a client made without a fake transport talks to an address that does not exist."""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "lgpsm_backend_base_url", "http://backend.invalid")

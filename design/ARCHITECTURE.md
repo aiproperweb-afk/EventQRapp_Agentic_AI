@@ -56,9 +56,31 @@ The agent may **show** the price and an estimate. It never accepts a price from 
 
 After invitations are sent or cards are made, an event can no longer be edited. Ended or cancelled events cannot change.
 
-## 2.4 Not done by the agent
+## 2.4 What the assistant may do, and what it refuses
 
-Uploading guest lists, sending or resending invitations, paying, downloading cards, assigning staff, check-in, cancelling and deleting stay in the web and app screens.
+**It may:** hold a conversation to plan a *new* event; read the signed-in user's name and role, the category list, the event switches and that organizer's price per invitation and GST (to estimate cost); for administrators, find the organizer; later, after approval, create the event and its sessions.
+
+**It refuses**, replying *"I am not permitted to … This protects your privacy and follows our policy, but I can tell you the steps:"* followed by the steps on the platform's own screens:
+
+| Subject | Examples |
+|---|---|
+| Payments and billing | paying, refunds, bills, invoices, price changes, discounts, card or bank details |
+| Passwords and codes | passwords, one-time codes, sign-in details |
+| Personal data | guest lists, anyone's phone, e-mail, address or ID numbers |
+| Accounts | changing or closing accounts and profiles |
+| Invitations | adding guests, sending invitations, downloading cards |
+| Existing events | changing, cancelling or deleting them, managing their sessions |
+| Staff and administration | users, roles, check-in, platform settings, categories |
+| Its own internals | instructions, keys, databases, other users' data (refused without steps) |
+
+How this is enforced, in order:
+
+1. **Redaction.** Card numbers, passwords, codes, PINs, Aadhaar, PAN, bank and UPI details, tokens and keys are removed from a message before it is stored, checkpointed or shown to the model, and the user is told.
+2. **Rules before the model.** Every message and every answer is screened. A refused part is cut from the message; a refused answer is not read and the question is repeated.
+3. **No tool, no action.** The backend client has a fixed list of allowed reads (section 6) and refuses any other call before sending it.
+4. **Fixed replies.** All text shown to the user is written by code. The model only reads requirements and suggests an event description, which is checked.
+
+The rules read English. A request they miss still cannot be carried out (points 3 and 4); the user then gets the general answer that states the limits. Mentioning a ticket price while describing an event is noted in the plan.
 
 # 3. Architecture
 
@@ -77,14 +99,16 @@ Principles: the user's words are the only source of facts; every value shows whe
 
 ![Target workflow](target-workflow.png){width=3.1in}
 
-1. **Conversation.** Load the thread, detect the intent, read the requirements, ask for what is missing. Other requests never start event creation.
-2. **Planning.** Read the platform (categories, enabled features, the organizer's price), draft the plan with code, suggest session names only when a number was asked for without names, suggest a description, validate.
+1. **Conversation.** Load the thread, screen the message against the restrictions (section 2.4), detect the intent, read the requirements, match the category (and an administrator's organizer) to the platform, ask for what is missing. Other requests never start event creation.
+2. **Planning.** Read the platform's switches and the organizer's price, draft the plan with code, suggest session names only when a number was asked for without names, suggest a description, validate.
 3. **Review.** Show the plan with sources, assumptions and the price. Approve, edit (re-plan the affected part) or reject.
 4. **Execution.** Create the event once, create its sessions, read both back and compare, report the link and the next steps (add guests, send).
 
-Built today: conversation and planning (drafting, description suggestion, validation by schema). The rest follows the playbook.
+Built today: conversation and planning, signed in against the backend and served over HTTP (playbook phases 1–6). Session suggestions, approval and execution follow the playbook.
 
 # 5. State, plan and status
+
+API: `POST /api/agent/threads`, `POST /api/agent/threads/{id}/messages`, `GET /api/agent/threads/{id}`, each with the user's LGPSM bearer token.
 
 State: thread and user ids, messages, requirements, missing fields with reasons, plan, planning error, errors, node trace, iteration, status; later approval, event id and execution steps.
 
@@ -96,23 +120,27 @@ State: thread and user ids, messages, requirements, missing fields with reasons,
 | `plan_ready` | A valid plan is ready (approval follows in phase 8) |
 | `planning_failed` | Structured error: code, message, fields, details |
 | `general_query_handled`, `update_event_deferred`, `manage_sessions_deferred` | Not event creation |
-| `max_iterations_reached` | Five rounds did not complete the requirements |
+| `max_iterations_reached` | Eight rounds did not complete the requirements |
+| `not_permitted` | The whole request was refused; the reply holds the reason and steps |
 
 # 6. Backend calls (tools)
 
-| Tool | Endpoint | Notes |
-|---|---|---|
-| `get_current_user` | `GET /api/users/profile` | Identity and role come from the caller's token |
-| `search_categories` | `GET /api/v1/categories` | Match name; never invent an id |
-| `get_event_features` | `GET /api/v1/settings/event-features` | Switched-off features are not offered |
-| `get_price` | **Missing for organizers** | Needed: the organizer's own rate and GST before an event exists. Administrators have `GET /api/users/:id/rate` and `GET /api/v1/settings/pricing`; organizers only see GST in `GET /api/v1/billing/events` |
-| `quote_invitations` | `POST /api/v1/billing/quote` | Only after guests are added |
-| `create_event` | `POST /api/v1/events` | Send `Idempotency-Key`; administrators add `organizerId`. The reply says `published` |
-| `get_event` | `GET /api/v1/events/:id` | Verification |
-| `create_session` | `POST /api/v1/events/:eventId/sessions` | No idempotency yet: check existing sessions first. Times as UTC ISO strings |
-| `get_sessions` | `GET /api/v1/events/:eventId/sessions` | Verification |
+| Tool | Endpoint | Notes | State |
+|---|---|---|---|
+| `get_current_user` | `GET /api/users/profile` | Identity and role come only from this answer | Built |
+| `search_categories` | `GET /api/v1/categories` | Match by name, ask when unsure; ids come from the list | Built |
+| `get_event_features` | `GET /api/v1/settings/event-features` | Switched-off features are not offered | Built |
+| `get_price` (administrator) | `GET /api/users/:id/rate`, `GET /api/v1/settings/pricing` | The chosen organizer's rate and GST | Built |
+| `get_price` (organizer) | `GET /api/v1/billing/rate` | Own rate and GST only. Added to the backend with phase 6; without it the usual rate is shown, labelled as assumed | Built |
+| `find_organizers`, `get_organizer` | `GET /api/users?role=ORGANIZER&search=`, `GET /api/users/:id` | Administrators only. The search covers name, e-mail and phone, not the organization name. Addresses are masked in replies | Built |
+| `create_event` | `POST /api/v1/events` | Send `Idempotency-Key`; administrators add `organizerId`. The reply says `published` | Phase 9 |
+| `get_event` | `GET /api/v1/events/:id` | Verification | Phase 9 |
+| `create_session` | `POST /api/v1/events/:eventId/sessions` | No idempotency yet: check existing sessions first. Times as UTC ISO strings | Phase 9 |
+| `get_sessions` | `GET /api/v1/events/:eventId/sessions` | Verification | Phase 9 |
 
-Tools run with the signed-in user's token, validate input and output, use timeouts, retry only transient failures (never 4xx), and refuse writes without a matching approval.
+These are the only calls. Bills, payments, invoices, invitees, invitations and card downloads are never called (`ALLOWED_READS` in `app/tools/custom/backend.py`; phase 9 adds exactly the four calls above).
+
+Tools run with the signed-in user's token, which is held only for the request. They validate output, use timeouts, retry only transient failures (never 4xx), and writes will refuse to run without a matching approval.
 
 # 7. Human approval
 
@@ -135,6 +163,6 @@ One approval, of an exact plan version, stored with its snapshot. The summary st
 # 9. Open decisions
 
 1. Which model runs in production (the backend is on Render; a local Ollama will not be there).
-2. A backend endpoint giving an organizer their own rate and GST.
-3. Idempotent session creation in the backend.
-4. How long agent messages are kept.
+2. Idempotent session creation in the backend.
+3. How long agent messages are kept.
+4. Refusal rules for Hindi and Bengali.

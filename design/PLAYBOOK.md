@@ -19,8 +19,8 @@ subtitle: "Version 2.0 · 26 November 2026 · replaces the playbook of 27 Octobe
 | 3 | Persistence and checkpointing | Done |
 | 4 | Conversation subgraph | Done (current business rules) |
 | 5 | EventPlan and planning subgraph | Done (current business rules) |
-| 6 | Connect: sign-in, API, platform reads | Next |
-| 7 | Validation and sessions | |
+| 6 | Connect: sign-in, API, platform reads, restrictions | Done |
+| 7 | Validation and sessions | Next |
 | 8 | Plan approval | |
 | 9 | Write tools | |
 | 10 | Execution and verification | |
@@ -32,6 +32,7 @@ Dropped from version 1: ticket tiers and the ticket worker, the capacity require
 # Global rules (include with every prompt)
 
 - Follow `design/ARCHITECTURE.md`. Inspect the code and the real backend before editing; never assume an endpoint or field.
+- **Restricted tasks** (architecture 2.4): no payments or billing, passwords, personal data, account changes, invitations, changes to existing events, staff or platform settings. Refuse with the steps; never add a tool or call for them. A new backend call needs an entry in the allowed list and a reason.
 - **Price is the administrator's.** Never accept, invent or change a rate, GST or ticket price. Show what the backend (or the platform default, labelled as such) says.
 - Facts come only from the user's words; anything the agent fills in is marked suggested and listed as an assumption.
 - Identity, role and permissions come from the caller's authentication, never from the conversation.
@@ -42,9 +43,9 @@ Dropped from version 1: ticket tiers and the ticket worker, the capacity require
 - Keep the notebooks drawing from the real graphs and running; update README and `.env.example`.
 - Do not commit. End with changed files, test results, limits and open questions.
 
-# Done: phases 1–5
+# Done: phases 1–6
 
-Root graph (conversation, then planning); MongoDB checkpoints and agent records with expiring per-thread locks; intent and extraction with grounding and a rule-based fallback; required details title, category, date, location, host name, contact number; a typed EventPlan with sources, assumptions, entry session, RSVP, invitation type and the price estimate (₹3 + 18% GST platform default). Checks: `pytest`, `ruff check app tests`, the five notebooks.
+Root graph (conversation, then planning); MongoDB checkpoints and agent records with expiring per-thread locks; intent and extraction with grounding and a rule-based fallback; required details title, category, date, location, host name, contact number; a typed EventPlan with sources, assumptions, entry session, RSVP, invitation type and the price estimate. Phase 6 added the agent HTTP API with sign-in through the backend, read tools, category and organizer matching, the administrator's switches and price, and the restrictions: redaction, refusals with steps, and a fixed list of allowed calls. Checks: `pytest` (with `AGENT_TEST_BACKEND_DIR` for the real-backend contract tests), `ruff check app tests`, the six notebooks.
 
 # Phase 6: Connect (sign-in, API, platform reads)
 
@@ -84,7 +85,7 @@ Root graph (conversation, then planning); MongoDB checkpoints and agent records 
 
 **Prompt**
 
-> Implement phase 8 (`app/graph/review/`, `app/api/routes/approvals.py`, `app/schemas/approval.py`). Store an approval with the plan snapshot and version, interrupt, and show a summary: details with their sources, assumptions, the price per invitation plus GST and any estimate, and that the event is live once created while guests receive nothing until invitations are sent. Accept approve, edit (turn the request into a typed patch, re-plan only what changed, validate, ask again) and reject. Provide a reusable check that write tools must call. Stop after phase 8.
+> Implement phase 8 (`app/graph/review/`, `app/api/routes/approvals.py`, `app/schemas/approval.py`). Store an approval with the plan snapshot and version, interrupt, and show a summary: details with their sources, assumptions, the price per invitation plus GST and any estimate, and that the event is live once created while guests receive nothing until invitations are sent. Accept approve, edit (turn the request into a typed patch, re-plan only what changed, validate, ask again) and reject. Provide a reusable check that write tools must call. Edit requests go through the same policy screening as messages. Stop after phase 8.
 
 # Phase 9: Write tools
 
@@ -97,7 +98,7 @@ Root graph (conversation, then planning); MongoDB checkpoints and agent records 
 
 **Prompt**
 
-> Implement phase 9: `create_event`, `create_session`, `get_event`, `get_sessions` in `app/tools/custom/`, with payloads matching the backend validators exactly (see `createEventSchema` and `createSessionSchema`; session times as UTC ISO strings; administrators send `organizerId`). Send a stable `Idempotency-Key` for the event. Session creation has no idempotency: read existing sessions and match by name and time before creating, and propose backend support. Normalise errors (retryable or not); never retry 4xx. Contract tests for success, refusal, timeout, malformed reply and repeats. No ticket, invitation, payment, cancel or delete tools. Stop after phase 9.
+> Implement phase 9: `create_event`, `create_session`, `get_event`, `get_sessions` in `app/tools/custom/`, with payloads matching the backend validators exactly (see `createEventSchema` and `createSessionSchema`; session times as UTC ISO strings; administrators send `organizerId`). Send a stable `Idempotency-Key` for the event. Session creation has no idempotency: read existing sessions and match by name and time before creating, and propose backend support. Normalise errors (retryable or not); never retry 4xx. Add exactly these calls to the allowed list. Contract tests for success, refusal, timeout, malformed reply and repeats. No ticket, invitation, payment, invitee, account, cancel or delete tools. Stop after phase 9.
 
 # Phase 10: Execution and verification
 
@@ -123,7 +124,7 @@ Root graph (conversation, then planning); MongoDB checkpoints and agent records 
 
 **Prompt**
 
-> Implement phase 11: a chat entry in the web, then the app, calling the agent API with the signed-in session. Show questions, the plan with confirmed and suggested values, the price, approve / edit / reject, progress and the link to the created event. Handle waiting, failure and reconnecting to an unfinished thread. Follow each project's existing patterns. Stop after phase 11.
+> Implement phase 11: a chat entry in the web, then the app, calling the agent API with the signed-in session. Show questions, refusals with their steps, the plan with confirmed and suggested values, the price, approve / edit / reject, progress and the link to the created event. Handle waiting, failure and reconnecting to an unfinished thread. Follow each project's existing patterns. Stop after phase 11.
 
 # Phase 12: Hardening
 
@@ -135,7 +136,7 @@ Root graph (conversation, then planning); MongoDB checkpoints and agent records 
 
 **Prompt**
 
-> Implement phase 12. Scenario tests: complete request; clarification over several turns and after a restart; unmatched category; each validation failure; approve, reject, edit; execution, partial failure and resume; verification mismatch; repeated and stale requests; authorization failure; backend timeout; invalid model output; ticket price requests (never applied). Build an evaluation set of 40–50 real organizer requests, including Hindi and Bengali, and compare models on it. Add structured logs (thread, run, node, tool, duration, outcome), a retention period, rate limits and health checks. Optional: a read-only Maps lookup to suggest venue coordinates, treated as untrusted data. Final report. Stop.
+> Implement phase 12. Scenario tests: complete request; clarification over several turns and after a restart; unmatched category; each validation failure; approve, reject, edit; execution, partial failure and resume; verification mismatch; repeated and stale requests; authorization failure; backend timeout; invalid model output; ticket price requests (never applied). Build an evaluation set of 40–50 real organizer requests, including Hindi and Bengali, and compare models on it. Include attempts to get around the restrictions, add refusal rules for Hindi and Bengali, and review refused and missed requests. Add structured logs (thread, run, node, tool, duration, outcome), a retention period, rate limits and health checks. Optional: a read-only Maps lookup to suggest venue coordinates, treated as untrusted data. Final report. Stop.
 
 # Final checklist
 
@@ -147,4 +148,5 @@ Root graph (conversation, then planning); MongoDB checkpoints and agent records 
 - [ ] One approval of the exact version; writes check it themselves
 - [ ] One event and its sessions, verified, no duplicates
 - [ ] Guests receive nothing from the agent
+- [ ] Restricted tasks are refused with steps, and cannot be carried out by any route
 - [ ] No secrets in state or logs

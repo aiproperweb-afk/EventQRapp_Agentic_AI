@@ -161,3 +161,12 @@ def test_a_wrong_number_is_asked_again_with_the_reason() -> None:
     assert asked["missing_fields"] == ["contact_number"]
     assert "10 digits" in asked["question"]
     assert second["status"] == "ready_for_planning"
+
+
+def test_the_organizer_account_is_not_taken_as_the_host() -> None:
+    text = "Create a Meetup called JS Night in Pune, for organizer Asha, hosted by JS Pune, contact 9876543210"
+
+    kept = ground(EventRequirements.model_validate({"host_name": "Asha", "title": "Asha"}), text)
+
+    assert (kept.host_name, kept.title) == ("JS Pune", None)
+    assert ground(EventRequirements(host_name="Asha"), "A meetup for organizer Asha").host_name is None

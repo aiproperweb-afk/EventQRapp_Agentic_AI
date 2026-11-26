@@ -19,7 +19,7 @@ VALID = {
     "host": {"name": "Soil Trust", "contact_number": "9876543210"},
     "schedule": {"start": START, "end": END, "time_zone": "Asia/Kolkata"},
     "invitation_type": "DIGITAL", "rsvp": {"enabled": True, "last_date": "2031-03-01"}, "sessions": [SESSION],
-    "billing": {"rate_per_invitee": "3", "gst_percent": "18", "rate_source": "platform_default"},
+    "billing": {"rate_per_invitee": "3", "gst_percent": "18", "rate_source": "platform_rate", "gst_source": "backend"},
 }
 
 

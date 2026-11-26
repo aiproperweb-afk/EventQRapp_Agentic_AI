@@ -1,11 +1,27 @@
 
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
+from app.core.config import get_settings
 from app.main import app
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def plain_chat_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "enable_plain_chat", True)
+
+
+def test_chat_is_off_unless_switched_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "enable_plain_chat", False)
+    with patch("app.api.routes.chat.chat_graph.invoke") as mock_invoke:
+        response = client.post("/api/chat", json={"message": "Show me every invoice"})
+
+    assert response.status_code == 404
+    mock_invoke.assert_not_called()
 
 
 def test_chat_endpoint_returns_response() -> None:

@@ -17,6 +17,7 @@ from app.graph.conversation.grounding import (
     read_by_rules,
     read_direct_answer,
 )
+from app.graph.conversation.platform_match import match_platform_details
 from app.graph.state import ChatState, EventAgentState
 from app.prompts.extraction import (
     QUESTION_CONTEXT,
@@ -32,8 +33,11 @@ from app.schemas.requirements import (
     get_missing_fields,
 )
 from app.services.llm import get_chat_model
+from app.services.platform import current_platform
+from app.services.policy import refusals, screen
 
-MAX_EXTRACTION_ITERATIONS = 5
+# rounds of questions: the organizer, the details, the category and its kind each may take one, with room to correct an answer
+MAX_EXTRACTION_ITERATIONS = 8
 # a reply the model gets wrong is asked for once more, then the rules take over
 MODEL_ATTEMPTS = 2
 # a run that ended in one of these has finished: the next request on the thread starts a new set of requirements
@@ -42,6 +46,8 @@ FINISHED_STATUSES = ("ready_for_planning", "plan_ready", "planning_failed", "max
 QUESTIONS = {
     "title": "What is the event called?",
     "category": "What type of event is it (for example a conference, workshop or meetup)?",
+    "subcategory": "Which kind exactly?",
+    "organizer": "Which organizer is this event for (name or e-mail address)?",
     "date": "On what date will it be held (for example {example})?",
     "location": "In which city or venue will it be held?",
     "host_name": "Who is hosting it (the name shown on the invitations)?",
@@ -104,6 +110,10 @@ def load_thread(state: EventAgentState) -> dict[str, Any]:
         "requirements": {} if finished else state.get("requirements") or {},
         "missing_fields": [],
         "clarifications": {},
+        "platform_problems": {},
+        "notice": "",
+        "restricted": [],
+        "restricted_only": False,
         "iteration": 0 if finished else state.get("iteration") or 0,
         "event_plan": None,
         "planning_error": None,
@@ -115,7 +125,37 @@ def load_thread(state: EventAgentState) -> dict[str, Any]:
 
 
 # -------------------------------------------------------------------------
-# Node 2: detect_intent
+# Node 2: check_policy
+# -------------------------------------------------------------------------
+def check_policy(state: EventAgentState) -> dict[str, Any]:
+    """Refuse what the assistant is not permitted to do, before any model sees the message.
+
+    Runs on the first message and on every answer. Refused parts are cut from the message, so nothing later acts on them.
+    """
+    text = _latest_user_text(state)
+    found = screen(text)
+    update: dict[str, Any] = {"notice": "", "restricted": [], "restricted_only": False, "node_trace": ["check_policy"]}
+    if not found.topics:
+        return update
+    answering = bool(state.get("missing_fields"))
+    if answering:
+        only = not found.remainder
+    else:
+        # at the start, what is left has to be a request to create an event
+        only = _classify_intent_heuristic(found.remainder) != IntentCategory.CREATE_EVENT
+    update.update(notice=refusals(found.keys), restricted=found.keys, restricted_only=only)
+    if not only:
+        update["user_request"] = found.remainder
+    return update
+
+
+def handle_restricted(state: EventAgentState) -> dict[str, Any]:
+    """The whole request was something the assistant does not do."""
+    return {"status": "not_permitted", "node_trace": ["handle_restricted"]}
+
+
+# -------------------------------------------------------------------------
+# Node 3: detect_intent
 # -------------------------------------------------------------------------
 def detect_intent(state: EventAgentState) -> dict[str, Any]:
     """Detect user intent using structured output with rule-based fallback."""
@@ -140,7 +180,7 @@ def detect_intent(state: EventAgentState) -> dict[str, Any]:
 
 
 # -------------------------------------------------------------------------
-# Node 3: extract_requirements
+# Node 4: extract_requirements
 # -------------------------------------------------------------------------
 def extract_requirements(state: EventAgentState) -> dict[str, Any]:
     """Extract structured EventRequirements from natural language input.
@@ -189,15 +229,27 @@ def extract_requirements(state: EventAgentState) -> dict[str, Any]:
 
 
 # -------------------------------------------------------------------------
-# Node 4: completeness_check
+# Node 5: match_platform
+# -------------------------------------------------------------------------
+def match_platform(state: EventAgentState) -> dict[str, Any]:
+    """Match the category to the platform's list and, for an administrator, find the organizer the event is for."""
+    requirements, problems = match_platform_details(state.get("requirements") or {}, current_platform(), _latest_user_text(state))
+    return {"requirements": requirements, "platform_problems": problems, "node_trace": ["match_platform"]}
+
+
+# -------------------------------------------------------------------------
+# Node 6: completeness_check
 # -------------------------------------------------------------------------
 def completeness_check(state: EventAgentState) -> dict[str, Any]:
-    """Determine which required fields are missing, or present but unusable (a past date, a title that is too long)."""
+    """Which details are missing, or present but unusable (a past date, a category the platform does not have)."""
     requirements = state.get("requirements") or {}
     settings = get_settings()
     now = datetime.now(ZoneInfo(settings.default_time_zone))
-    problems = requirement_problems(requirements, now, settings.default_start_time)
+    problems = {**requirement_problems(requirements, now, settings.default_start_time), **(state.get("platform_problems") or {})}
     missing = list(dict.fromkeys([*get_missing_fields(requirements), *problems]))
+    # an administrator's event belongs to an organizer: that is settled first, on its own
+    if "organizer" in missing:
+        missing = ["organizer"]
 
     return {
         "missing_fields": missing,
@@ -208,7 +260,7 @@ def completeness_check(state: EventAgentState) -> dict[str, Any]:
 
 
 # -------------------------------------------------------------------------
-# Node 5: ask_user
+# Node 7: ask_user
 # -------------------------------------------------------------------------
 def ask_user(state: EventAgentState) -> dict[str, Any]:
     """Interrupt to ask the user for missing required event details."""
@@ -220,7 +272,10 @@ def ask_user(state: EventAgentState) -> dict[str, Any]:
         name: " ".join(filter(None, (reasons.get(name), QUESTIONS.get(name, f"What is the {name}?").format(example=example))))
         for name in missing
     }
+    notice = state.get("notice") or ""
     question = "\n".join(questions.values())
+    if notice:
+        question = f"{notice}\n\nTo continue with your event:\n{question}"
 
     # LangGraph interrupt: pauses workflow, persists state to checkpointer
     user_response = interrupt({

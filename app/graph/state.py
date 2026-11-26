@@ -49,6 +49,12 @@ class EventAgentState(TypedDict, total=False):
     requirements: dict[str, Any]
     missing_fields: list[str]
     clarifications: dict[str, str]
+    platform_problems: dict[str, str]
+    # what this turn asked for that the assistant refuses: the reply to show, the subjects, and whether nothing else was asked
+    notice: str
+    restricted: list[str]
+    restricted_only: bool
+    platform: dict[str, Any]
     event_plan: dict[str, Any] | None
     planning_error: dict[str, Any] | None
     worker_results: Annotated[dict[str, Any], merge_worker_results]

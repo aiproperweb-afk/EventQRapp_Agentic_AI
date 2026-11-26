@@ -4,7 +4,8 @@ Billing rules (LGPSM backend, billing.service): each guest whose invitation is s
 once at the organizer's rate plus GST, paid before it goes out. The rate is the organizer's own when the administrator set one,
 otherwise the platform rate (₹3 until changed); GST is 18% until changed. Creating an event costs nothing.
 
-Until the agent is connected to the backend (Phase 6) it only knows the platform defaults, and says so.
+The figures are read from the backend (tools/custom/billing.py). When one cannot be read, the platform's default is used and the
+plan says it is assumed.
 """
 
 from dataclasses import dataclass
@@ -13,18 +14,22 @@ from typing import Literal
 
 from app.core.config import get_settings
 
+RateSource = Literal["organizer_rate", "platform_rate", "assumed_default"]
+GstSource = Literal["backend", "assumed_default"]
+
 
 @dataclass(frozen=True)
 class BillingRates:
     rate_per_invitee: Decimal
     gst_percent: Decimal
-    source: Literal["platform_default", "admin_set"]
+    rate_source: RateSource = "assumed_default"
+    gst_source: GstSource = "assumed_default"
 
 
-def get_billing_rates(user_id: str | None = None) -> BillingRates:
-    """The rates for one organizer. Phase 6 replaces this with the backend's figures for `user_id`."""
+def default_rates() -> BillingRates:
+    """The platform's default price, used only for what the backend did not tell us."""
     settings = get_settings()
-    return BillingRates(settings.default_rate_per_invitee, settings.default_gst_percent, "platform_default")
+    return BillingRates(settings.default_rate_per_invitee, settings.default_gst_percent)
 
 
 def _money(value: Decimal) -> Decimal:
