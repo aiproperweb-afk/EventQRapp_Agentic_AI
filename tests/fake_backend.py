@@ -40,6 +40,7 @@ class FakeBackend:
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.categories: list[dict[str, Any]] = CATEGORIES
+        self.phones: dict[str, str] = {}
         self.features = {"allowEventRSVP": True, "askFoodPreference": True}
         self.platform_rate, self.gst = 3, 18
         self.custom_rates: dict[str, float] = {}
@@ -63,6 +64,9 @@ class FakeBackend:
         me = USERS.get(request.headers.get("Authorization", "").removeprefix("Bearer "))
         if me is None:
             return httpx.Response(401, json={"success": False, "message": "Invalid or expired token."})
+        token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        if token in self.phones:
+            me = {**me, "phone": self.phones[token]}
         data = self.data(path, dict(request.url.params), me)
         if data is None:
             return httpx.Response(404, json={"success": False, "message": "Route not found"})

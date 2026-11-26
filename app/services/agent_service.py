@@ -16,7 +16,7 @@ from app.services.agent_replies import build_reply
 from app.services.platform import Platform, use_platform
 from app.services.privacy import privacy_notice, redact
 from app.services.thread_service import ThreadService
-from app.utils.errors import PersistenceUnavailableError
+from app.utils.errors import AnswerError, PersistenceUnavailableError
 
 _UNAVAILABLE = "The agent database cannot be reached. Check AGENT_MONGO_URI and that MongoDB is running."
 
@@ -60,11 +60,13 @@ class AgentService:
         state: EventAgentState,
         config: RunnableConfig | None = None,
         platform: Platform | None = None,
+        answers: dict[str, str] | None = None,
     ) -> EventAgentState:
         """Run one turn of a thread and persist its thread, message, and run state.
 
         `user_id` must come from the caller's authentication, never from the conversation. When the thread is waiting for an answer,
         `user_request` is that answer and the same workflow continues; otherwise it starts a new run on the thread.
+        `answers` replies to the questions the thread is waiting on, by question id (a message may come with them or instead).
         `platform` is how this run reads the backend as the signed-in user; without it the offline platform is used.
         """
         user_id = state.get("user_id")
@@ -76,9 +78,14 @@ class AgentService:
         removed: list[str] = []
         if invocation_state.get("user_request"):
             invocation_state["user_request"], removed = redact(invocation_state["user_request"])
+        clean_answers: dict[str, str] = {}
+        for name, value in (answers or {}).items():
+            clean_answers[name], found = redact(value)
+            removed += found
+        safety = privacy_notice(list(dict.fromkeys(removed))) if removed else ""
         try:
             with use_platform(platform):
-                result = self._run(thread_id, user_id, invocation_state, config, privacy_notice(removed) if removed else "")
+                result = self._run(thread_id, user_id, invocation_state, config, safety, clean_answers)
         except ConnectionFailure as exc:
             raise PersistenceUnavailableError(_UNAVAILABLE) from exc
         return result
@@ -109,7 +116,31 @@ class AgentService:
                 return dict(values)
         return {}
 
-    def _run(self, thread_id: str, user_id: str, invocation_state: dict[str, Any], config: RunnableConfig | None, safety: str) -> EventAgentState:
+    @staticmethod
+    def _asked(interrupts: list[Any]) -> list[dict[str, Any]]:
+        value = interrupts[0].value if interrupts else None
+        return value.get("questions") or [] if isinstance(value, dict) else []
+
+    @staticmethod
+    def _readable(content: str, answers: dict[str, str], questions: list[dict[str, Any]]) -> str:
+        """What the user sent, as it is kept in the history."""
+        lines = [content] if content else []
+        for question in questions:
+            if question["id"] in answers:
+                value = answers[question["id"]]
+                label = next((o["label"] for o in question["options"] if o["value"] == value), value)
+                lines.append(f"{question['header']}: {label}")
+        return "\n".join(lines)
+
+    def _run(
+        self,
+        thread_id: str,
+        user_id: str,
+        invocation_state: dict[str, Any],
+        config: RunnableConfig | None,
+        safety: str,
+        answers: dict[str, str],
+    ) -> EventAgentState:
         # refuses a thread that belongs to someone else before anything is read or written
         self.thread_service.get_or_create(
             thread_id,
@@ -130,16 +161,25 @@ class AgentService:
             invocation_config["configurable"] = configurable
             graph = self.graph if self.graph is not None else get_agent_graph()
             snapshot = graph.get_state(invocation_config)
-            waiting = any(task.interrupts for task in snapshot.tasks)
-            earlier = len(snapshot.values.get("node_trace") or [])
+            pending = [i for task in snapshot.tasks for i in task.interrupts]
+            waiting = bool(pending)
+            # while paused, the subgraph holds the steps taken so far: only this turn's steps go on this run's record
+            known = {**snapshot.values, **self._paused_state(graph, invocation_config)} if waiting else snapshot.values
+            earlier = len(known.get("node_trace") or [])
 
-            content = invocation_state.get("user_request")
-            if waiting and not content:
-                raise ValueError("This thread is waiting for an answer: send it as user_request.")
-            if content:
-                self.message_repository.create(thread_id, content, "user")
+            content = invocation_state.get("user_request") or ""
+            questions = self._asked(pending)
+            if answers and not waiting:
+                raise AnswerError("This conversation is not waiting for answers: send a message.", waiting=False)
+            unknown = sorted(set(answers) - {q["id"] for q in questions})
+            if unknown:
+                raise AnswerError(f"These were not asked: {', '.join(unknown)}.", waiting=True)
+            if waiting and not (content or answers):
+                raise ValueError("This thread is waiting for an answer: send it as user_request or answers.")
+            if content or answers:
+                self.message_repository.create(thread_id, self._readable(content, answers, questions), "user")
 
-            payload: Any = Command(resume=content) if waiting else invocation_state
+            payload: Any = Command(resume={"message": content, "answers": answers}) if waiting else invocation_state
             result = graph.invoke(payload, config=invocation_config)
 
             interrupts = result.get("__interrupt__")
@@ -159,6 +199,11 @@ class AgentService:
             )
             self.thread_service.repository.touch(thread_id)
             return result
+        except AnswerError:
+            # nothing was run: the caller sent answers that do not fit
+            if run_created:
+                self.run_repository.update(run_id, "failed", error="answers did not fit the questions")
+            raise
         except Exception as exc:
             if run_created:
                 self.run_repository.update(run_id, "failed", error=f"{type(exc).__name__}: {str(exc)[:500]}")

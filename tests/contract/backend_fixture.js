@@ -25,7 +25,7 @@ const mongoose = require(require.resolve('mongoose', { paths: [backend] }));
 
   const account = (fullName, role, extra = {}) => User.create({ fullName, email: `${fullName.split(' ')[0].toLowerCase()}@contract.test`, role, isActive: true, passwordHash: 'unused', ...extra });
   const admin = await account('Chitra Admin', 'ADMIN');
-  const organizer = await account('Asha Organizer', 'ORGANIZER', { customRatePerInvitee: 2.5, profile: { organizationType: 'ORGANIZATION', organizationName: 'Soil Trust' } });
+  const organizer = await account('Asha Organizer', 'ORGANIZER', { customRatePerInvitee: 2.5, phone: '9876500000', profile: { organizationType: 'ORGANIZATION', organizationName: 'Soil Trust' } });
   const staff = await account('Dev Staff', 'SYSTEM_USER', { createdBy: organizer._id });
   const corporate = await Category.create({ name: 'Corporate', subcategories: [{ name: 'Conference' }, { name: 'Retired kind', isActive: false }] });
   await Category.create({ name: 'Social', subcategories: [{ name: 'Wedding' }, { name: 'Meetup' }] });

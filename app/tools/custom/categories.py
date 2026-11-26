@@ -40,6 +40,8 @@ class CategoryMatch:
     # what still has to be chosen ("category" or "subcategory"), and from which names
     ask: str | None = None
     options: list[str] = field(default_factory=list)
+    # False when the user's words only partly name the match, so it has to be confirmed
+    certain: bool = True
 
 
 def _candidates(categories: list[Category], text: str) -> list[tuple[Category, Subcategory | None]]:
@@ -73,7 +75,12 @@ def match_category(categories: list[Category], category_text: str | None, subcat
         options = list(dict.fromkeys(f"{c.name} > {s.name}" if s else c.name for c, s in found))[:MAX_OPTIONS]
         return CategoryMatch(ask="category", options=options or top)
 
-    category = found[0][0]
+    category, kind = found[0]
+    said = _words(category_text or "") | _words(subcategory_text or "")
+    # every word of the matched name was said: "tech conference" names Conference, "awards" does not name "Awards Night"
+    if not (_words(category.name) <= said or any(_words(s.name) <= said for s in category.subcategories if _words(s.name))):
+        label = f"{category.name} > {kind.name}" if kind else category.name
+        return CategoryMatch(ask="category", options=list(dict.fromkeys([label, *top]))[:MAX_OPTIONS], certain=False)
     if not category.subcategories:
         return CategoryMatch(category=category)
     for text in (subcategory_text, category_text):

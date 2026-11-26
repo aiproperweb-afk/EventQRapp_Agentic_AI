@@ -1,7 +1,7 @@
-"""Conversation subgraph nodes for Phase 4."""
+"""Conversation subgraph nodes: understand the request, ask for what is missing, and read the answers."""
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -10,14 +10,30 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.types import interrupt
 
 from app.core.config import get_settings
+from app.graph.conversation.answers import (
+    bare_value_questions,
+    is_whole_answer,
+    match_option,
+    read_answer,
+)
+from app.graph.conversation.description import suggest
 from app.graph.conversation.grounding import (
     EVENT_NOUNS,
+    candidates_from,
     fill_gaps,
     ground,
     read_by_rules,
     read_direct_answer,
+    read_session_reply,
+    without_title,
 )
 from app.graph.conversation.platform_match import match_platform_details
+from app.graph.conversation.questions import (
+    build_questions,
+    pending_details,
+    render,
+    summary,
+)
 from app.graph.state import ChatState, EventAgentState
 from app.prompts.extraction import (
     QUESTION_CONTEXT,
@@ -25,34 +41,29 @@ from app.prompts.extraction import (
     REQUIREMENTS_EXTRACTION_SYSTEM_PROMPT,
 )
 from app.prompts.intent import INTENT_DETECTION_SYSTEM_PROMPT
-from app.schemas.plan import requirement_problems
-from app.schemas.requirements import (
-    EventRequirements,
-    IntentCategory,
-    IntentOutput,
-    get_missing_fields,
-)
+from app.schemas.questions import Question
+from app.schemas.requirements import EventRequirements, IntentCategory, IntentOutput
 from app.services.llm import get_chat_model
 from app.services.platform import current_platform
 from app.services.policy import refusals, screen
 
-# rounds of questions: the organizer, the details, the category and its kind each may take one, with room to correct an answer
-MAX_EXTRACTION_ITERATIONS = 8
+# a conversation ends when this many rounds in a row add nothing, or after this many rounds in all
+MAX_STALLED_ROUNDS = 4
+MAX_QUESTION_ROUNDS = 30
 # a reply the model gets wrong is asked for once more, then the rules take over
 MODEL_ATTEMPTS = 2
 # a run that ended in one of these has finished: the next request on the thread starts a new set of requirements
 FINISHED_STATUSES = ("ready_for_planning", "plan_ready", "planning_failed", "max_iterations_reached")
-
-QUESTIONS = {
-    "title": "What is the event called?",
-    "category": "What type of event is it (for example a conference, workshop or meetup)?",
-    "subcategory": "Which kind exactly?",
-    "organizer": "Which organizer is this event for (name or e-mail address)?",
-    "date": "On what date will it be held (for example {example})?",
-    "location": "In which city or venue will it be held?",
-    "host_name": "Who is hosting it (the name shown on the invitations)?",
-    "contact_number": "Which 10-digit number can guests call?",
-}
+UNCLEAR_REPLY = "I could not tell which question that answers. Please answer each question below."
+# typed answers to these are names and texts, which may mention anything
+_FREE_TEXT = frozenset({"title", "location", "host_name", "food_options", "sessions", "description", "description_confirm"})
+# the start of something asked of the assistant, as opposed to a name or a description
+_REQUEST_LIKE = re.compile(
+    r"^\W*(?:please\s+)?(?:how|what|why|when|where|who|can|could|will|would|show|send|resend|change|reset|pay|cancel|delete|remove|give|tell|share|list|"
+    r"download|export|add|upload|make|update|edit|check|scan|e-?mail|mail|whatsapp|invite|refund|charge|enable|disable|deactivate|forgot|"
+    r"i\s+(?:want|need|forgot)|also|my\s+(?:password|card|bank|bill|payment))\b|\?\s*$",
+    re.IGNORECASE,
+)
 
 
 def _latest_user_text(state: EventAgentState) -> str:
@@ -109,8 +120,15 @@ def load_thread(state: EventAgentState) -> dict[str, Any]:
         "user_id": state.get("user_id") or "anonymous",
         "requirements": {} if finished else state.get("requirements") or {},
         "missing_fields": [],
+        "pending_questions": [],
+        "answers": {},
+        "candidates": {},
         "clarifications": {},
         "platform_problems": {},
+        "collected": {},
+        "unclear_reply": False,
+        "stalled": 0,
+        "last_requirements": None,
         "notice": "",
         "restricted": [],
         "restricted_only": False,
@@ -132,20 +150,43 @@ def check_policy(state: EventAgentState) -> dict[str, Any]:
 
     Runs on the first message and on every answer. Refused parts are cut from the message, so nothing later acts on them.
     """
-    text = _latest_user_text(state)
-    found = screen(text)
-    update: dict[str, Any] = {"notice": "", "restricted": [], "restricted_only": False, "node_trace": ["check_policy"]}
-    if not found.topics:
-        return update
     answering = bool(state.get("missing_fields"))
+    text = (state.get("user_request") or "") if answering else _latest_user_text(state)
+    answers = dict(state.get("answers") or {})
+    pending = state.get("pending_questions") or []
+    update: dict[str, Any] = {"notice": "", "restricted": [], "restricted_only": False, "node_trace": ["check_policy"]}
+    refused: list[str] = []
+
+    for question in pending:
+        value = answers.get(question["id"])
+        if value is None or match_option(question, value, by_number=False):
+            continue
+        if question["id"] in _FREE_TEXT and not _REQUEST_LIKE.search(value):
+            continue
+        topics = screen(value).keys
+        if topics:
+            refused += topics
+            del answers[question["id"]]
+
+    found = screen(text)
+    # a message that is plainly the one text asked for ("Password Security Workshop") is that text, not a request
+    names_something = answering and len(pending) == 1 and pending[0]["id"] in _FREE_TEXT and not _REQUEST_LIKE.search(text)
+    if found.topics and not names_something:
+        refused += found.keys
+        text = found.remainder
+        update["user_request"] = text
+    if not refused:
+        return update
+
+    keys = list(dict.fromkeys(refused))[:3]
     if answering:
-        only = not found.remainder
+        only = not text and not answers
     else:
         # at the start, what is left has to be a request to create an event
-        only = _classify_intent_heuristic(found.remainder) != IntentCategory.CREATE_EVENT
-    update.update(notice=refusals(found.keys), restricted=found.keys, restricted_only=only)
-    if not only:
-        update["user_request"] = found.remainder
+        only = _classify_intent_heuristic(text) != IntentCategory.CREATE_EVENT
+    update.update(notice=refusals(keys), restricted=keys, restricted_only=only, answers=answers)
+    if only and not answering:
+        update.pop("user_request", None)
     return update
 
 
@@ -180,17 +221,80 @@ def detect_intent(state: EventAgentState) -> dict[str, Any]:
 
 
 # -------------------------------------------------------------------------
-# Node 4: extract_requirements
+# Node 4: apply_answers
+# -------------------------------------------------------------------------
+def _today():
+    return datetime.now(ZoneInfo(get_settings().default_time_zone)).date()
+
+
+def apply_answers(state: EventAgentState) -> dict[str, Any]:
+    """Take the answers to the pending questions, by rule. A typed message that is plainly one question's answer counts as it."""
+    pending = state.get("pending_questions") or []
+    answers = dict(state.get("answers") or {})
+    message = (state.get("user_request") or "").strip()
+    unclear = False
+    if message and pending:
+        kinds = bare_value_questions(message)
+        named = [q for q in pending if q["id"] not in answers and match_option(q, message, by_number=False)]
+        # (the number of an option is not a lone value)
+        numbered = len(pending) == 1 and match_option(pending[0], message) is not None
+        if kinds and len(named) != 1 and not numbered:
+            # a lone time, date or number answers the one open question of its kind; otherwise it is not guessed where it goes
+            fitting = [q for q in pending if q["id"] in kinds and q["id"] not in answers]
+            if len(fitting) == 1:
+                answers[fitting[0]["id"]] = message
+            else:
+                unclear = True
+            message = ""
+        elif len(pending) == 1:
+            question = pending[0]
+            if question["id"] not in answers and (match_option(question, message) or is_whole_answer(question["id"], message)):
+                answers[question["id"]], message = message, ""
+        elif len(named) == 1:
+            answers[named[0]["id"]], message = message, ""
+
+    requirements = dict(state.get("requirements") or {})
+    candidates = dict(state.get("candidates") or {})
+    today = _today()
+    for question in pending:
+        name = question["id"]
+        if name not in answers:
+            continue
+        value = match_option(question, answers[name]) or answers[name]
+        changes, again = read_answer(name, value, requirements, today)
+        requirements.update(changes)
+        candidates.pop(name, None)
+        for changed in changes:
+            candidates.pop(changed, None)
+        if again:
+            # the old value, if any, no longer stands
+            if name in requirements and name not in changes:
+                requirements[name] = [] if name in ("sessions", "food_options") else None
+            candidates[name] = again
+
+    return {
+        "requirements": EventRequirements.model_validate(requirements).model_dump(),
+        "candidates": candidates,
+        "user_request": message,
+        "answers": {},
+        # what is left of the message can only answer what was not answered
+        "pending_questions": [q for q in pending if q["id"] not in answers],
+        "unclear_reply": unclear,
+        "node_trace": ["apply_answers"],
+    }
+
+
+# -------------------------------------------------------------------------
+# Node 5: extract_requirements
 # -------------------------------------------------------------------------
 def extract_requirements(state: EventAgentState) -> dict[str, Any]:
-    """Extract structured EventRequirements from natural language input.
+    """Read the details a message states, so that they are not asked again.
 
-    The model's reading is kept only where the user's own words support it (see grounding.py); rules fill what it missed.
+    What the user plainly wrote is taken; what the model or an unclear wording only suggests is kept as a candidate to confirm.
     Requirements accumulate across turns, and a failing model cannot loop: it is tried twice, then the rules are used.
     """
-    iteration = state.get("iteration", 0) + 1
     user_text = _latest_user_text(state)
-    asked = state.get("missing_fields") or []
+    asked = [q["id"] for q in state.get("pending_questions") or []] if state.get("missing_fields") else []
 
     try:
         existing = EventRequirements.model_validate(state.get("requirements") or {})
@@ -198,7 +302,7 @@ def extract_requirements(state: EventAgentState) -> dict[str, Any]:
         existing = EventRequirements()
 
     errors: list[str] = []
-    extracted = EventRequirements()
+    suggested = EventRequirements()
     prompt = [SystemMessage(content=REQUIREMENTS_EXTRACTION_SYSTEM_PROMPT)]
     if asked:
         prompt.append(SystemMessage(content=QUESTION_CONTEXT.format(fields=", ".join(asked))))
@@ -209,91 +313,153 @@ def extract_requirements(state: EventAgentState) -> dict[str, Any]:
             result = structured.invoke(prompt)
             if not isinstance(result, EventRequirements):
                 result = EventRequirements.model_validate(result)
-            extracted = ground(result, user_text)
+            suggested = ground(result, user_text)
             break
         except Exception as exc:  # noqa: BLE001 - recorded, repaired once, then the rules take over
             errors.append(f"Structured extraction error: {type(exc).__name__}: {str(exc)[:200]}")
             if attempt + 1 < MODEL_ATTEMPTS:
                 prompt.append(HumanMessage(content=REPAIR_MESSAGE.format(error=type(exc).__name__)))
 
-    found = fill_gaps(extracted, read_by_rules(user_text))
-    found = read_direct_answer(user_text, asked, found)
-    accumulated = existing.merge_with(found)
+    # besides what the rules read, a type or a number the model found counts when those very words and digits were written
+    written_type = suggested.category if suggested.category and suggested.category.lower() in without_title(user_text).lower() else None
+    checked = {"category": written_type, "contact_number": suggested.contact_number}
+    stated = fill_gaps(read_by_rules(user_text), EventRequirements.model_validate({k: v for k, v in checked.items() if v}))
+    found = read_direct_answer(user_text, asked, read_session_reply(user_text, asked, stated))
+    accumulated = existing.merge_with(found).model_dump()
 
+    candidates = dict(state.get("candidates") or {})
+    for name in found.model_dump(exclude_unset=True):
+        candidates.pop(name, None)
+    for name, offered in candidates_from(suggested, user_text, _today()).items():
+        if name in ("date", "start_time", "end_time", "rsvp_last_date"):
+            # a new, unclear date or time replaces the earlier one: it is asked about
+            if getattr(found, name) is None:
+                accumulated[name] = None
+                candidates[name] = offered
+        elif not accumulated.get(name):
+            candidates[name] = offered
+
+    accumulated = EventRequirements.model_validate(accumulated).model_dump()
+    nothing_new = bool(asked) and accumulated == existing.model_dump() and candidates == (state.get("candidates") or {})
     return {
-        "requirements": accumulated.model_dump(),
-        "iteration": iteration,
+        "requirements": accumulated,
+        "candidates": candidates,
+        "unclear_reply": nothing_new,
         "errors": errors,
         "node_trace": ["extract_requirements"],
     }
 
 
 # -------------------------------------------------------------------------
-# Node 5: match_platform
+# Node 6: match_platform
 # -------------------------------------------------------------------------
 def match_platform(state: EventAgentState) -> dict[str, Any]:
     """Match the category to the platform's list and, for an administrator, find the organizer the event is for."""
-    requirements, problems = match_platform_details(state.get("requirements") or {}, current_platform(), _latest_user_text(state))
+    text = (state.get("user_request") or "") if state.get("missing_fields") else _latest_user_text(state)
+    requirements, problems = match_platform_details(state.get("requirements") or {}, current_platform(), text)
     return {"requirements": requirements, "platform_problems": problems, "node_trace": ["match_platform"]}
 
 
 # -------------------------------------------------------------------------
-# Node 6: completeness_check
+# Node 7: suggest_description
+# -------------------------------------------------------------------------
+def suggest_description(state: EventAgentState) -> dict[str, Any]:
+    """Write a description to offer, when the user asked for one and the facts it needs are known."""
+    req = dict(state.get("requirements") or {})
+    wanted = req.get("description_choice") == "SUGGEST" and req.get("description_suggestion") is None
+    if not (wanted and req.get("title") and req.get("category") and req.get("location")):
+        return {"node_trace": ["suggest_description"]}
+    try:
+        text, errors = suggest(get_chat_model(), req["title"], req["category"], req["location"])
+    except Exception as exc:  # noqa: BLE001 - no model: the user types one instead
+        text, errors = "", [f"Description suggestion error: {type(exc).__name__}"]
+    req["description_suggestion"] = text
+    return {"requirements": req, "errors": errors, "node_trace": ["suggest_description"]}
+
+
+# -------------------------------------------------------------------------
+# Node 8: completeness_check
 # -------------------------------------------------------------------------
 def completeness_check(state: EventAgentState) -> dict[str, Any]:
-    """Which details are missing, or present but unusable (a past date, a category the platform does not have)."""
+    """What is still missing, unclear or unusable, and the questions that will ask for it."""
     requirements = state.get("requirements") or {}
-    settings = get_settings()
-    now = datetime.now(ZoneInfo(settings.default_time_zone))
-    problems = {**requirement_problems(requirements, now, settings.default_start_time), **(state.get("platform_problems") or {})}
-    missing = list(dict.fromkeys([*get_missing_fields(requirements), *problems]))
-    # an administrator's event belongs to an organizer: that is settled first, on its own
-    if "organizer" in missing:
-        missing = ["organizer"]
+    platform = current_platform()
+    now = datetime.now(ZoneInfo(get_settings().default_time_zone))
+    platform_problems = state.get("platform_problems") or {}
+    missing, problems = pending_details(requirements, platform, platform_problems, now)
 
+    # a reading waiting to be confirmed is kept until its detail has an answer
+    candidates = {name: value for name, value in (state.get("candidates") or {}).items() if missing and (name in missing or not requirements.get(name))}
+    notes: dict[str, dict[str, Any]] = {}
+    for name in missing:
+        found = [source for source in (platform_problems.get(name), (state.get("candidates") or {}).get(name)) if source]
+        texts = [problems.get(name), *(source.get("note") for source in found)]
+        if name == "description" and requirements.get("description_choice") == "SUGGEST" and requirements.get("description_suggestion") == "":
+            texts.append("I could not write a suggestion just now.")
+        options = [option for source in found for option in source.get("options", [])]
+        notes[name] = {"note": " ".join(dict.fromkeys(filter(None, texts))), "options": options}
+
+    questions = build_questions(missing, requirements, platform, notes, now.date())
+    rounds = state.get("iteration") or 0
+    unchanged = rounds > 0 and state.get("last_requirements") == requirements
     return {
         "missing_fields": missing,
-        "clarifications": problems,
+        "clarifications": {name: note["note"] for name, note in notes.items() if note["note"]},
+        "candidates": candidates,
+        "pending_questions": [question.model_dump() for question in questions],
+        "collected": summary(requirements, list(problems) + list(platform_problems), now.date()),
+        "stalled": (state.get("stalled") or 0) + 1 if unchanged else 0,
+        "last_requirements": requirements,
         "status": "requirements_complete" if not missing else "requirements_incomplete",
         "node_trace": ["completeness_check"],
     }
 
 
 # -------------------------------------------------------------------------
-# Node 7: ask_user
+# Node 9: ask_user
 # -------------------------------------------------------------------------
+def _said(message: str, answers: dict[str, str], questions: list[dict[str, Any]]) -> str:
+    """The user's reply as one readable line each, for the conversation history."""
+    lines = [message] if message else []
+    for question in questions:
+        value = answers.get(question["id"])
+        if value is not None:
+            label = next((o["label"] for o in question["options"] if o["value"] == value), value)
+            lines.append(f"{question['header']}: {label}")
+    return "\n".join(lines)
+
+
 def ask_user(state: EventAgentState) -> dict[str, Any]:
-    """Interrupt to ask the user for missing required event details."""
-    missing = state.get("missing_fields") or []
-    reasons = state.get("clarifications") or {}
-    soon = datetime.now(ZoneInfo(get_settings().default_time_zone)) + timedelta(days=30)
-    example = f"{soon.day} {soon:%B %Y}"
-    questions = {
-        name: " ".join(filter(None, (reasons.get(name), QUESTIONS.get(name, f"What is the {name}?").format(example=example))))
-        for name in missing
-    }
+    """Interrupt to ask the pending questions; the run resumes with a typed message, answers by question id, or both."""
+    questions = state.get("pending_questions") or []
+    known = state.get("collected") or {}
+    lead = UNCLEAR_REPLY if state.get("unclear_reply") else ""
+    question = render([Question.model_validate(q) for q in questions], known, lead)
     notice = state.get("notice") or ""
-    question = "\n".join(questions.values())
     if notice:
         question = f"{notice}\n\nTo continue with your event:\n{question}"
 
     # LangGraph interrupt: pauses workflow, persists state to checkpointer
-    user_response = interrupt({
+    reply = interrupt({
         "type": "missing_information",
-        "missing_fields": missing,
+        "missing_fields": state.get("missing_fields") or [],
         "questions": questions,
+        "collected": known,
         "question": question,
     })
 
-    # When resumed, extract response text
-    if isinstance(user_response, dict):
-        text = str(user_response.get("user_request") or user_response.get("response") or "")
+    if isinstance(reply, dict):
+        message = str(reply.get("message") or reply.get("user_request") or reply.get("response") or "")
+        answers = {str(k): str(v) for k, v in (reply.get("answers") or {}).items()}
     else:
-        text = str(user_response)
+        message, answers = str(reply), {}
 
     return {
-        "user_request": text,
-        "messages": [AIMessage(content=question), HumanMessage(content=text)],
+        "user_request": message,
+        "answers": answers,
+        "iteration": (state.get("iteration") or 0) + 1,
+        "unclear_reply": False,
+        "messages": [AIMessage(content=question), HumanMessage(content=_said(message, answers, questions))],
         "node_trace": ["ask_user"],
     }
 
@@ -325,7 +491,7 @@ def handle_max_iterations(state: EventAgentState) -> dict[str, Any]:
     """Safety node preventing infinite loops when clarification exceeds bound."""
     return {
         "status": "max_iterations_reached",
-        "errors": ["Maximum extraction iterations reached without completing requirements."],
+        "errors": ["The questions went on too long without completing the event's details."],
         "node_trace": ["handle_max_iterations"],
     }
 

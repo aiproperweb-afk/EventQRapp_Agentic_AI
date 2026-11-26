@@ -13,6 +13,9 @@ class CurrentUser(ToolModel):
     user_id: str = Field(alias="_id", min_length=1)
     full_name: str = Field(alias="fullName")
     role: Literal["ADMIN", "ORGANIZER", "SYSTEM_USER"]
+    # the signed-in person's own details, offered to them as answers about the host
+    phone: str = ""
+    organization_name: str = ""
 
 
 class Subcategory(ToolModel):

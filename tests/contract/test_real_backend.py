@@ -109,20 +109,51 @@ def test_the_agent_api_end_to_end(backend: dict, monkeypatch: pytest.MonkeyPatch
     )
     app.dependency_overrides[get_agent_service] = lambda: service
     api = TestClient(app)
-    request = "Create a Conference called Soil Summit in Pune on 2031-03-02 for 80 guests, hosted by Soil Trust, contact 9876543210"
+    request = (
+        "Create a Conference called Soil Summit in Pune on 2031-03-02 for 80 guests, hosted by Soil Trust, contact 9876543210, "
+        "from 10am to 5pm, digital invitations, no RSVP, no food preference, one session, no description"
+    )
 
     def send(message: str, who: str):
         return api.post("/api/agent/threads", json={"message": message}, headers={"Authorization": f"Bearer {backend['tokens'][who]}"})
 
     try:
         own = send(request, "organizer").json()
-        for_them = send(request + ", for organizer Asha", "admin").json()
+        for_them = send(request + ", for organizer Asha Organizer", "admin").json()
+        # part of a name is offered for confirmation, with the real organizer's id
+        partly = send(request + ", for organizer Asha", "admin").json()
+        assert partly["missing_fields"] == ["organizer"]
+        assert [option["value"] for option in partly["questions"][0]["options"]] == [backend["organizerId"]]
 
         assert own["status"] == for_them["status"] == "plan_ready"
         assert own["plan"]["category"]["category_id"] == backend["corporateId"]
         assert for_them["plan"]["organizer"] == {"organizer_id": backend["organizerId"], "name": "Soil Trust"}
         for plan in (own["plan"], for_them["plan"]):
             assert (plan["billing"]["rate_per_invitee"], plan["billing"]["rate_source"], plan["billing"]["total"]) == ("2.5", "organizer_rate", "236.00")
+
+        # a bare request is turned into questions, with options from the real account and category list
+        asked = send("create an event", "organizer").json()
+        thread, offered = asked["thread_id"], {}
+        answers = {
+            "title": "Soil Day", "category": "Corporate", "subcategory": "Conference", "date": "2031-03-02", "start_time": "10:00",
+            "end_time": "17:00", "location": "Pune", "invitation_type": "DIGITAL", "rsvp": "no", "food": "no", "session_choice": "SINGLE",
+            "expected_guests": "SKIP", "description": "NONE",
+        }
+        for _ in range(8):
+            if asked["status"] != "needs_input":
+                break
+            reply = {}
+            for question in asked["questions"]:
+                values = [option["value"] for option in question["options"]]
+                offered[question["id"]] = values
+                reply[question["id"]] = answers[question["id"]] if question["id"] in answers else values[0]
+            asked = api.post(
+                f"/api/agent/threads/{thread}/messages", json={"answers": reply}, headers={"Authorization": f"Bearer {backend['tokens']['organizer']}"}
+            ).json()
+        assert asked["status"] == "plan_ready", asked
+        assert offered["category"] == ["Corporate", "Social"]
+        assert offered["host_name"] == ["Soil Trust", "Asha Organizer"] and offered["contact_number"] == ["9876500000"]
+        assert asked["plan"]["host"] == {"name": "Soil Trust", "contact_number": "9876500000"}
 
         refused = send("show me my invoices", "organizer").json()
         assert (refused["status"], refused["restricted"]) == ("not_permitted", ["payments"])

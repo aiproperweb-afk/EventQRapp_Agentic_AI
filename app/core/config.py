@@ -53,10 +53,8 @@ class Settings(BaseSettings):
     # it has to be longer than the slowest run, which with a local model is several model calls
     thread_lock_ttl_seconds: int = Field(default=900, ge=30, le=86400)
 
-    # Planning defaults, always shown to the user as suggestions
+    # The platform's time zone, and the name of the one session of a single-session event. Event details have no defaults: they are asked
     default_time_zone: str = "Asia/Kolkata"
-    default_start_time: str = Field(default="10:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
-    default_end_time: str = Field(default="17:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     default_session_name: str = Field(default="Entry Session", min_length=1, max_length=100)
 
     # The platform's usual price per invitation and GST, used (and labelled as assumed) only when the backend cannot say.

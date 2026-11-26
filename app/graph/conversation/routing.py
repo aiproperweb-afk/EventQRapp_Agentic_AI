@@ -1,16 +1,21 @@
 """Routing logic for Phase 4 Conversation Subgraph."""
 
-from app.graph.conversation.nodes import MAX_EXTRACTION_ITERATIONS
+from app.graph.conversation.nodes import MAX_QUESTION_ROUNDS, MAX_STALLED_ROUNDS
 from app.graph.state import EventAgentState
 from app.schemas.requirements import IntentCategory
 
 
 def route_by_policy(state: EventAgentState) -> str:
-    """After the policy check: refused requests end there; during questions, a refused answer is not read and the question is repeated."""
+    """After the policy check: refused requests end there; during questions, a refused answer is not read and the questions are repeated."""
     answering = bool(state.get("missing_fields"))
     if state.get("restricted_only"):
         return "completeness_check" if answering else "handle_restricted"
-    return "extract_requirements" if answering else "detect_intent"
+    return "apply_answers" if answering else "detect_intent"
+
+
+def route_after_answers(state: EventAgentState) -> str:
+    """Anything typed besides the answers is read for further details."""
+    return "extract_requirements" if state.get("user_request") else "match_platform"
 
 
 def route_by_intent(state: EventAgentState) -> str:
@@ -34,15 +39,12 @@ def route_by_completeness(state: EventAgentState) -> str:
     """Route according to requirements completeness with bounded retry guard.
 
     - Complete requests proceed to the planning subgraph placeholder.
-    - Incomplete requests loop through ask_user unless max iterations are exceeded.
+    - Incomplete requests loop through ask_user, unless the questions stop getting anywhere.
     """
-    missing = state.get("missing_fields") or []
-    iteration = state.get("iteration") or 0
-
-    if not missing:
+    if not state.get("missing_fields"):
         return "planning_placeholder"
 
-    if iteration >= MAX_EXTRACTION_ITERATIONS:
+    if (state.get("stalled") or 0) >= MAX_STALLED_ROUNDS or (state.get("iteration") or 0) >= MAX_QUESTION_ROUNDS:
         return "handle_max_iterations"
 
     return "ask_user"

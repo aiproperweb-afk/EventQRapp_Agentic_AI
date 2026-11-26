@@ -7,15 +7,16 @@ from app.services.policy import EXISTING_EVENT_TOPICS, refusal
 
 _ONLY = "I can help you create a new event."
 _TEXT = {
-    "plan_ready": "Here is the plan for your event. Please check it, especially the suggested values.",
+    "plan_ready": "Here is the plan for your event, made from your answers. Please check it.",
     "general_query_handled": (
         f"{_ONLY} I am not permitted to handle payments, passwords, personal data, or changes to existing events and accounts, "
-        "but I can tell you the steps for those. To start, tell me your event's name, type, date, place, host and contact number."
+        "but I can tell you the steps for those. To start, say you want to create an event; add any details you already know, "
+        "and I will ask for the rest."
     ),
     "not_permitted": "",
     "update_event_deferred": refusal(EXISTING_EVENT_TOPICS["update_event_deferred"]),
     "manage_sessions_deferred": refusal(EXISTING_EVENT_TOPICS["manage_sessions_deferred"]),
-    "max_iterations_reached": "I could not collect everything needed. Please start again with all the details in one message.",
+    "max_iterations_reached": "I could not collect everything needed. Please start again when you have the event's details.",
     "in_progress": "This request is still being worked on.",
 }
 
@@ -51,7 +52,8 @@ def build_reply(thread_id: str, state: dict[str, Any]) -> AgentReply:
         reply=text,
         intent=state.get("intent") if status != "not_permitted" else None,
         missing_fields=value.get("missing_fields") or [],
-        questions=value.get("questions") or {},
+        questions=value.get("questions") or [],
+        collected=value.get("collected") or {},
         plan=state.get("event_plan") if status == "plan_ready" else None,
         error=error,
         restricted=restricted,

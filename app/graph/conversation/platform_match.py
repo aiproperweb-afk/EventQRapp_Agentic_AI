@@ -1,18 +1,26 @@
-"""Matches what the user wrote to the platform: the category from its list and, for an administrator, the organizer."""
+"""Matches what the user wrote to the platform: the category from its list and, for an administrator, the organizer.
 
+A clear match is taken; a partial one is only offered as an option for the user to confirm.
+"""
+
+from typing import Any
+
+from app.graph.conversation.grounding import candidate, without_title
 from app.schemas.requirements import EventRequirements
 from app.schemas.tools import Organizer
 from app.services.platform import Platform
 from app.services.privacy import mask_email
 from app.tools.custom.categories import match_category, names_in
 
+Problems = dict[str, dict[str, Any]]
 
-def _category(req: EventRequirements, platform: Platform, text: str, problems: dict[str, str]) -> dict[str, object]:
+
+def _category(req: EventRequirements, platform: Platform, text: str, problems: Problems) -> dict[str, object]:
     update: dict[str, object] = {"category_id": None, "subcategory_id": None}
     categories = platform.categories()
     if not categories:
         return update
-    category_text = req.category or names_in(categories, text)
+    category_text = req.category or names_in(categories, without_title(text))
     if not category_text and not req.subcategory:
         return update  # nothing to match yet: the category is asked for as a missing detail
     found = match_category(categories, category_text, req.subcategory)
@@ -23,11 +31,16 @@ def _category(req: EventRequirements, platform: Platform, text: str, problems: d
         else:
             update["subcategory"] = None
     else:
-        update["category"] = category_text
+        update["category"] = category_text if found.certain else None
     if found.ask:
         said = req.subcategory if found.ask == "subcategory" else category_text
-        lead = f"I could not match '{said}'." if said else ""
-        problems[found.ask] = f"{lead} Choose one of: {', '.join(found.options)}.".strip()
+        if not found.certain:
+            note = f"'{said}' is not exactly in the platform's list. Which one do you mean?"
+        elif said and found.ask == "category":
+            note = f"I could not match '{said}'."
+        else:
+            note = ""
+        problems[found.ask] = candidate(note, *((name, name) for name in found.options))
     return update
 
 
@@ -37,7 +50,7 @@ def _describe(organizer: Organizer) -> str:
     return f"{organizer.label} ({masked})" if masked else organizer.label
 
 
-def _organizer(req: EventRequirements, platform: Platform, problems: dict[str, str]) -> dict[str, object]:
+def _organizer(req: EventRequirements, platform: Platform, problems: Problems) -> dict[str, object]:
     user = platform.user
     if user is None:
         return {}
@@ -46,39 +59,40 @@ def _organizer(req: EventRequirements, platform: Platform, problems: dict[str, s
         return {"organizer_id": user.user_id, "organizer_name": None}
 
     chosen: Organizer | None = None
+    note, offered = "", []
     if platform.requested_organizer_id:
         chosen = platform.organizer(platform.requested_organizer_id)
         if chosen is None:
-            problems["organizer"] = "I could not find that organizer."
+            note = "I could not find that organizer."
     elif req.organizer_id:
         # already found in an earlier turn (naming a different organizer clears it, see EventRequirements.merge_with)
         chosen = platform.organizer(req.organizer_id)
         if chosen is None:
-            problems["organizer"] = "That organizer is no longer available. Which organizer is it for?"
+            note = "That organizer is not available."
     elif req.organizer_name:
         matches = platform.find_organizers(req.organizer_name)
         wanted = req.organizer_name.casefold()
         exact = [o for o in matches or [] if wanted in (o.full_name.casefold(), o.organization_name.casefold(), o.email.casefold())]
         if len(exact) == 1:
             chosen = exact[0]
-        elif matches and len(matches) == 1:
-            chosen = matches[0]
         elif matches:
-            problems["organizer"] = f"Several organizers match: {'; '.join(map(_describe, matches))}. Give the e-mail address."
+            offered = matches
+            lead = "Several organizers match" if len(matches) > 1 else "One organizer partly matches"
+            note = f"{lead} '{req.organizer_name}'. Pick one or give the e-mail address."
         elif matches is None:
-            problems["organizer"] = "Organizers cannot be searched right now."
+            note = "Organizers cannot be searched right now."
         else:
-            problems["organizer"] = f"No active organizer matches '{req.organizer_name}'."
+            note = f"No active organizer matches '{req.organizer_name}'."
 
     if chosen:
         return {"organizer_id": chosen.user_id, "organizer_name": chosen.label}
-    problems.setdefault("organizer", "")
+    problems["organizer"] = candidate(note, *((o.user_id, _describe(o)) for o in offered))
     return {"organizer_id": None}
 
 
-def match_platform_details(requirements: dict, platform: Platform, text: str) -> tuple[dict, dict[str, str]]:
-    """(the requirements with platform ids filled in, what still has to be asked with the reason)."""
+def match_platform_details(requirements: dict, platform: Platform, text: str) -> tuple[dict, Problems]:
+    """(the requirements with platform ids filled in, what still has to be asked: the reason and the choices)."""
     req = EventRequirements.model_validate(requirements)
-    problems: dict[str, str] = {}
+    problems: Problems = {}
     update = {**_category(req, platform, text, problems), **_organizer(req, platform, problems)}
     return req.model_copy(update=update).model_dump(), problems

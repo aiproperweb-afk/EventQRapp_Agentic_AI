@@ -16,7 +16,7 @@ from app.services.agent_replies import build_reply
 from app.services.agent_service import AgentService
 from app.services.platform import BackendPlatform
 from app.tools.custom.backend import BackendError
-from app.utils.errors import PersistenceUnavailableError
+from app.utils.errors import AnswerError, PersistenceUnavailableError
 
 router = APIRouter(prefix="/agent", tags=["Event assistant"])
 _NOT_FOUND = "Conversation not found."
@@ -31,9 +31,12 @@ def _turn(service: AgentService, who: SignedIn, thread_id: str, request: AgentMe
     platform = BackendPlatform(who.client, who.user, request.organizer_id if who.user.role == "ADMIN" else None)
     try:
         state = service.invoke(
-            {"thread_id": thread_id, "user_id": who.user.user_id, "user_request": request.message},
+            {"thread_id": thread_id, "user_id": who.user.user_id, "user_request": request.message or ""},
             platform=platform,
+            answers=request.answers,
         )
+    except AnswerError as exc:
+        raise HTTPException(422 if exc.waiting else 409, str(exc)) from None
     except PermissionError:
         raise HTTPException(404, _NOT_FOUND) from None
     except ThreadRunConflictError:
@@ -48,6 +51,8 @@ def _turn(service: AgentService, who: SignedIn, thread_id: str, request: AgentMe
 @router.post("/threads", response_model=AgentReply, status_code=201)
 def start_thread(request: AgentMessageRequest, who: Who, service: Agent) -> AgentReply:
     """Start a conversation with its first message."""
+    if not request.message or request.answers:
+        raise HTTPException(422, "Start a conversation with a message.")
     return _turn(service, who, str(uuid4()), request)
 
 
@@ -63,7 +68,7 @@ def _own_state(service: AgentService, who: SignedIn, thread_id: str) -> dict:
 
 @router.post("/threads/{thread_id}/messages", response_model=AgentReply)
 def continue_thread(request: AgentMessageRequest, thread_id: ThreadId, who: Who, service: Agent) -> AgentReply:
-    """Answer the assistant's question, or make a new request in the same conversation."""
+    """Answer the assistant's questions, or make a new request in the same conversation."""
     _own_state(service, who, thread_id)
     return _turn(service, who, thread_id, request)
 

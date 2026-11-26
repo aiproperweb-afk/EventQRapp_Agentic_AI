@@ -1,14 +1,23 @@
-"""Keeps extracted requirements honest: a fact is kept only when the user's own words support it.
+"""Reads what the user has already told us, and keeps it honest: nothing is taken as given unless the user plainly said it.
 
-A language model fills gaps with plausible inventions (a date, a city, a price). Nothing it returns is trusted until it is found in
-what the user wrote; anything else is dropped, so the completeness check asks for it. The rule-based reading below fills what the
-model missed, and is also the fallback when the model fails.
+The rules below take a detail only when the wording is clear ("called X", "in Pune", "hosted by Y"). What is merely likely, such as a
+reading by the model or a time that could be morning or evening, becomes a *candidate*: it is offered as an option in a question and
+counts only once the user picks it. A language model fills gaps with plausible inventions, so nothing it returns is trusted until it
+is found in what the user wrote.
 """
 
 import re
+from datetime import date
+from typing import Any
 
 from app.schemas.requirements import EventRequirements, SessionRequirement
-from app.utils.dates import find_date_phrase, find_time_phrase
+from app.utils.dates import (
+    clock_label,
+    date_choices,
+    find_date_phrase,
+    find_time_phrase,
+    read_times,
+)
 from app.utils.phone import find_phone, normalise_phone
 
 EVENT_NOUNS = (
@@ -53,9 +62,28 @@ def _said(value: str, text: str) -> bool:
     return bool(meaningful) and all(w in said for w in meaningful)
 
 
+_RSVP_BY = re.compile(
+    r"\b(?:rsvp|last date to (?:respond|reply|accept|rsvp)|respond|reply|responses?|replies)\b"
+    r"[^.;,\n]{0,30}?\b(?:by|before|until|till|closes?(?:\s+on)?|last date(?:\s+is)?|is)\b\s*:?\s*",
+    re.IGNORECASE,
+)
+
+
+def _split_rsvp_date(text: str) -> tuple[str, str | None]:
+    """(the text without its "RSVP by <date>" part, that date's wording). The event's date is read from what is left."""
+    for cue in _RSVP_BY.finditer(text or ""):
+        after = text[cue.end() :]
+        phrase = find_date_phrase(after[:60])
+        if phrase and after.lstrip().startswith(phrase):
+            end = text.index(phrase, cue.end()) + len(phrase)
+            return f"{text[: cue.start()]} {text[end:]}", phrase
+    return text, None
+
+
 def _without_when(text: str) -> str:
     phone = find_phone(text)
-    for phrase in (find_date_phrase(text), find_time_phrase(text), phone[0] if phone else None):
+    times = re.findall(r"\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?|\d{1,2}:\d{2}", text, re.IGNORECASE)
+    for phrase in (find_date_phrase(text), *times, phone[0] if phone else None):
         if phrase:
             text = text.replace(phrase, " ")
     return _SESSION_COUNT.sub(" ", text)
@@ -107,15 +135,97 @@ def _invitation_type_in(text: str) -> str | None:
         return "BOTH"
     if re.search(r"\bprint(?:ed)?[\s-]*only\b|\bonly\s+print(?:ed)?\b|\bprinted\s+(?:cards|invitations|invites)\b", lower):
         return "PRINT"
-    if re.search(r"\bdigital\s+(?:only|cards|invitations|invites)\b|\bonly\s+digital\b", lower):
+    if re.search(r"\bdigital\s+(?:only|cards|invitations|invites)\b|\bonly\s+digital\b|\b(?:invitations?|invites?)\s+(?:will\s+be\s+|are\s+)?digital(?:ly)?\b", lower):
         return "DIGITAL"
     return None
 
 
 def _rsvp_in(text: str) -> bool | None:
-    if not re.search(r"\brsvp\b", text, re.IGNORECASE):
-        return None
-    return not re.search(r"\b(?:no|without|disable|skip)\s+(?:an?\s+)?rsvp\b|\brsvp\s+(?:off|disabled|not\s+needed)\b", text, re.IGNORECASE)
+    if re.search(r"\b(?:no|without|disable|skip)\s+(?:an?\s+)?rsvp\b|\brsvp\s+(?:is\s+)?(?:off|disabled|not\s+(?:needed|required))\b", text, re.IGNORECASE):
+        return False
+    wanted = r"\b(?:with|enable|need|want|add|collect|ask for|turn on)\s+(?:an?\s+|the\s+)?rsvps?\b|\brsvp\s+(?:is\s+)?(?:on|enabled|needed|required|yes)\b|\brsvp\s*:\s*yes\b"
+    return True if re.search(wanted, text, re.IGNORECASE) or _split_rsvp_date(text)[1] else None
+
+
+def split_options(text: str) -> list[str]:
+    """A written list ("veg, non-veg and jain") as separate choices."""
+    parts = [part.strip(" .'\"") for part in re.split(r"\s*(?:,|;|/|\band\b|\bor\b)\s*", text or "", flags=re.IGNORECASE)]
+    return list(dict.fromkeys(part for part in parts if part))[:50]
+
+
+def _food_in(text: str) -> tuple[bool | None, list[str]]:
+    """Whether a food preference is to be asked, and the choices if they were listed."""
+    if re.search(r"\b(?:no|without|skip)\s+(?:food|meal|dietary)(?:\s+(?:preference|choice|option)s?)?\b", text, re.IGNORECASE):
+        return False, []
+    listed = re.search(r"\bfood\s+(?:options?|choices?|preferences?)\s*(?::|are\b|is\b)\s*([^.;\n]+)", text, re.IGNORECASE)
+    written = re.split(r"\b(?:description|hosted by|contact|phone|rsvp|sessions?\s*:)", listed[1], maxsplit=1, flags=re.IGNORECASE)[0] if listed else ""
+    options = split_options(written)
+    if options or re.search(r"\b(?:ask|collect|with|need|want|add)\b[^.;,]{0,20}\b(?:food|meal|dietary)\s+(?:preference|choice)s?\b", text, re.IGNORECASE):
+        return True, options
+    return None, []
+
+
+def _session_choice_in(text: str) -> str | None:
+    if re.search(r"\b(?:single|one|only one|just one)\s+session\b|\bno\s+(?:separate\s+)?sessions\b", text, re.IGNORECASE):
+        return "SINGLE"
+    count = session_count_in(text)
+    if (count and count > 1) or re.search(r"\b(?:multiple|several|many)\s+sessions\b", text, re.IGNORECASE):
+        return "MULTIPLE"
+    return None
+
+
+def parse_sessions(text: str) -> tuple[list[SessionRequirement], str | None]:
+    """Sessions written as "Name 10am-11am; Other 11:00-13:00" (each may carry a date). (sessions, what is wrong)."""
+    sessions: list[SessionRequirement] = []
+    for part in re.split(r"[;\n]|,(?=\s*[A-Za-z])", text or ""):
+        part = part.strip(" .")
+        if not part:
+            continue
+        day = find_date_phrase(part)
+        rest = part.replace(day, " ") if day else part
+        times = read_times(rest)
+        name = re.split(r"(?=\b\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m|-|–|to\b)|\b\d{1,2}:\d{2}|\bnoon\b)", rest, maxsplit=1, flags=re.IGNORECASE)[0]
+        name = re.sub(r"\b(?:from|at|on)\s*$", "", name.strip(), flags=re.IGNORECASE).strip(" :-–,")
+        if times.unclear:
+            return [], f"In '{part}', say am or pm for each time."
+        if not name or times.start is None or times.end is None:
+            return [], f"I need a name, a start time and an end time for each session: '{part}' is incomplete."
+        sessions.append(SessionRequirement(name=name[:100], date=day, start_time=f"{times.start:%H:%M}", end_time=f"{times.end:%H:%M}"))
+    if not sessions:
+        return [], "List each session with its time."
+    if len({s.name.casefold() for s in sessions}) != len(sessions):
+        return [], "Each session needs its own name."
+    return sessions, None
+
+
+_ABOUT_THE_EVENT = re.compile(r"\b(?:event|it|actually|starts?|ends?|runs?|change|make)\b", re.IGNORECASE)
+
+
+def read_session_reply(text: str, asked: list[str], found: EventRequirements) -> EventRequirements:
+    """A typed list of sessions, given while it is asked for: its times are the sessions', never the event's."""
+    if "sessions" not in asked:
+        return found
+    sessions, problem = parse_sessions(text)
+    if problem or any(_ABOUT_THE_EVENT.search(s.name) for s in sessions):
+        if ";" not in text:
+            return found
+        sessions = []
+    data = {k: v for k, v in found.model_dump(exclude_unset=True).items() if k not in ("date", "start_time", "end_time", "ends_next_day")}
+    if sessions:
+        data.update(session_choice="MULTIPLE", sessions=[s.model_dump() for s in sessions], session_count=len(sessions))
+    return EventRequirements.model_validate(data)
+
+
+_SESSION_LIST = re.compile(r"\bsessions?\s*:\s*.+?(?=\.(?:\s|$)|\b(?:hosted by|contact|phone|description)\b|$)", re.IGNORECASE | re.DOTALL)
+
+
+def _sessions_in(text: str) -> list[SessionRequirement]:
+    """Sessions the user listed after "Sessions:", each with its times."""
+    listed = re.search(r"\bsessions?\s*:\s*(.+)", text, re.IGNORECASE | re.DOTALL)
+    if not listed:
+        return []
+    part = re.split(r"\.(?:\s|$)|\b(?:hosted by|contact|phone|description)\b", listed[1], maxsplit=1, flags=re.IGNORECASE)[0]
+    return parse_sessions(part)[0]
 
 
 def _organizer_in(text: str) -> str | None:
@@ -128,51 +238,129 @@ def _organizer_in(text: str) -> str | None:
     return match[1].strip() if match else None
 
 
+_STOP = r"(?=\s+(?:in|on|for|at|with|from|hosted|organi[sz]ed)\b|\s*[,.;!?]|$)"
+_CALLED = re.compile(rf"\b(?:called|named|titled|call it|name it|(?:title|event name)(?:\s+is|\s*:))\s*[\"']?([\w &'-]+?)[\"']?{_STOP}", re.IGNORECASE)
+_MADE = re.compile(rf"\b(?:create|host(?!\s+(?:is|name)\b)|organi[sz]e|plan)\s+(?:(?:a|an|the|new)\b\s*)*([\w &'-]+?){_STOP}", re.IGNORECASE)
+
+
+def _is_proper_name(words: str) -> bool:
+    """Written as a name: two or more words that carry meaning, each starting with a capital or a number."""
+    meaningful = [w for w in re.findall(r"[\w'-]+", words) if w.lower() not in _FILLER]
+    return len(meaningful) > 1 and all(w[0].isupper() or w[0].isdigit() for w in meaningful)
+
+
+def title_in(text: str) -> tuple[str | None, bool]:
+    """(a title, whether the user plainly gave it as the name)."""
+    called = _CALLED.search(text)
+    if called:
+        return called[1].strip(), True
+    # a date or a time ends a name ("plan a conference next Friday")
+    for phrase in (find_date_phrase(text), find_time_phrase(text)):
+        if phrase:
+            text = text.replace(phrase, ",")
+    made = _MADE.search(text)
+    if made and len(made[1].strip()) > 2 and not _is_generic_title(made[1]):
+        words = made[1].strip()
+        return words, _is_proper_name(words)
+    return None, False
+
+
+def location_in(text: str) -> str | None:
+    stated = re.search(r"\b(?:venue|city|location)\s*(?::|is\b)\s*([\w&.' -]+?)(?=\s*(?:[,;]|\.(?:\s|$)|$|\s+(?:on|at|from|with|hosted|contact|phone)\b))", text, re.IGNORECASE)
+    if stated:
+        return stated[1].strip()
+    for match in re.finditer(r"\b(?:in|at)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*)", text):
+        candidate_words = match[1].strip()
+        if candidate_words.split()[0].lower() not in _NOT_PLACES:
+            return candidate_words
+    return None
+
+
+def without_title(text: str) -> str:
+    """The text without a name given as "called X", so that the words of a name are not read as other details."""
+    called = _CALLED.search(text)
+    return f"{text[: called.start()]} {text[called.end() :]}" if called else text
+
+
 def read_by_rules(text: str) -> EventRequirements:
-    """Rule-based reading of the user's words (fills what the model missed; the fallback when the model fails)."""
+    """The details the user plainly stated. Anything that could be read two ways is left out (see `candidates_from`)."""
     phone = find_phone(text)
+    rest, rsvp_phrase = _split_rsvp_date(text)
+    title, certain_title = title_in(text)
+    # the times of listed sessions are not the event's
+    times = read_times(_SESSION_LIST.sub(" ", rest))
+    date_phrase = find_date_phrase(rest)
+    food, food_options = _food_in(text)
+    sessions = _sessions_in(text)
+    described = re.search(r"\bdescription\s*(?::|is\b)\s*[\"']?(.+?)[\"']?(?=\s*(?:\.(?:\s|$)|;|\n|$))", text, re.IGNORECASE)
+    no_description = re.search(r"\b(?:no|without|skip)\s+(?:a\s+)?description\b", text, re.IGNORECASE)
+    unclear_date = bool(date_phrase) and date_choices(date_phrase, date.today()) is not None
+    unclear_rsvp = bool(rsvp_phrase) and date_choices(rsvp_phrase, date.today()) is not None
     data: dict[str, object] = {
-        "category": _category_in(text),
-        "expected_guests": _guests_in(text),
-        "date": find_date_phrase(text),
-        "time": find_time_phrase(text),
+        # an event's name may contain a type word ("Soil Summit"): the type is read from the rest when the name is given apart
+        "category": _category_in(without_title(text)),
+        "title": title if certain_title else None,
+        "expected_guests": _guests_in(rest),
+        "date": None if unclear_date else date_phrase,
+        "start_time": f"{times.start:%H:%M}" if times.start else None,
+        "end_time": f"{times.end:%H:%M}" if times.end else None,
         "session_count": session_count_in(text),
+        "session_choice": "MULTIPLE" if len(sessions) > 1 else _session_choice_in(text),
+        "sessions": sessions,
+        "location": location_in(without_title(text)),
         "host_name": _host_in(text),
         "organizer_name": _organizer_in(text),
         "contact_number": phone[1] if phone else None,
         "invitation_type": _invitation_type_in(text),
         "rsvp": _rsvp_in(text),
+        "rsvp_last_date": None if unclear_rsvp else rsvp_phrase,
+        "food": food,
+        "food_options": food_options,
+        "description": described[1].strip() if described else None,
+        "description_choice": "TEXT" if described else ("NONE" if no_description else None),
         "ticket_price_mentioned": bool(_PRICE_TALK.search(text)),
     }
-    for match in re.finditer(r"\b(?:in|at|[Vv]enue\s*:|[Cc]ity\s*:|[Ll]ocation\s*:)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*)", text):
-        candidate = match[1].strip()
-        if candidate.split()[0].lower() not in _NOT_PLACES:
-            data["location"] = candidate
-            break
+    return EventRequirements.model_validate({k: v for k, v in data.items() if v not in (None, [])})
 
-    stop = r"(?:\s+(?:in|on|for|at|with|from)\b|[,.;]|$)"
-    called = re.search(rf"\b(?:called|named|titled|call it|name it|title is)\s+[\"']?([\w &'-]+?)[\"']?{stop}", text, re.IGNORECASE)
-    if called:
-        data["title"] = called[1].strip()
-    else:
-        made = re.search(
-            rf"\b(?:create|host(?!\s+(?:is|name)\b)|organi[sz]e|plan)\s+(?:(?:a|an|the|new)\b\s*)*([\w &'-]+?){stop}", text, re.IGNORECASE
-        )
-        if made and len(made[1].strip()) > 2 and not _is_generic_title(made[1]):
-            data["title"] = made[1].strip()
-    return EventRequirements.model_validate(data)
+
+def candidate(note: str, *options: tuple[str, str]) -> dict[str, Any]:
+    """Something to confirm: why it is asked, and the readings offered as (value, label)."""
+    return {"note": note, "options": [{"value": value, "label": label} for value, label in options]}
+
+
+def candidates_from(model: EventRequirements, text: str, today: date) -> dict[str, dict[str, Any]]:
+    """What the message suggests but does not plainly say, by detail. The user is asked to confirm each."""
+    found: dict[str, dict[str, Any]] = {}
+    rest, rsvp_phrase = _split_rsvp_date(text)
+    title, certain_title = title_in(text)
+    guessed = title if title and not certain_title else model.title
+    if guessed:
+        found["title"] = candidate("", (guessed, guessed))
+    for name, value in (("location", model.location), ("host_name", model.host_name)):
+        if value:
+            found[name] = candidate("Please confirm this from your message.", (value, value))
+    if model.expected_guests:
+        found["expected_guests"] = candidate("Please confirm this from your message.", (str(model.expected_guests), str(model.expected_guests)))
+    if model.description:
+        found["description"] = candidate("Should this be the description?", (model.description[:180], model.description[:180]))
+    if model.sessions:
+        found["sessions"] = candidate(f"Your message mentions: {', '.join(s.name for s in model.sessions)}.")
+    for name, phrase in (("date", find_date_phrase(rest)), ("rsvp_last_date", rsvp_phrase)):
+        choices = date_choices(phrase, today) if phrase else None
+        if choices:
+            found[name] = candidate(f"You wrote '{phrase}'. Which date exactly?", *choices)
+    for key, halves in read_times(rest).unclear.items():
+        options = [(f"{value:%H:%M}", clock_label(value)) for value in halves]
+        found[f"{key}_time"] = candidate("Is that in the morning or the evening?", *options)
+    return found
 
 
 def ground(extracted: EventRequirements, text: str) -> EventRequirements:
     """The parts of a model's extraction that the user's words support.
 
-    Dates, times, counts, the invitation type, RSVP and any talk of prices are always read from the user's own words by rule.
+    Dates, times, choices and any talk of prices are never taken from a model: the rules read those from the user's words.
     """
-    kept: dict[str, object] = {
-        "date": find_date_phrase(text),
-        "time": find_time_phrase(text),
-        "session_count": session_count_in(text),
-    }
+    kept: dict[str, object] = {}
     # whose account the event belongs to is not who hosts it, nor part of its name or place
     organizer = _organizer_in(text)
     rest = text.replace(organizer, " ") if organizer else text
@@ -204,11 +392,7 @@ def ground(extracted: EventRequirements, text: str) -> EventRequirements:
         kept["description"] = extracted.description.strip()
 
     kept["sessions"] = [
-        SessionRequirement(
-            name=s.name,
-            start_time=s.start_time if s.start_time and s.start_time.lower() in text.lower() else None,
-            end_time=s.end_time if s.end_time and s.end_time.lower() in text.lower() else None,
-        )
+        SessionRequirement(name=s.name)
         for s in extracted.sessions
         if _said(s.name, text) and not re.fullmatch(r"\s*sessions?\s*\d*\s*", s.name, re.IGNORECASE)
     ]
@@ -243,8 +427,11 @@ def read_direct_answer(text: str, asked: list[str], found: EventRequirements) ->
         if 0 < len(rest.split()) <= 6 and not find_date_phrase(rest):
             return found.model_copy(update={"host_name": " ".join(rest.split())})
         return found
-    nothing_else = all(getattr(found, f) is None for f in ("date", "time", "expected_guests", "contact_number"))
+    others = ["date", "start_time", "end_time", "expected_guests", "contact_number"]
+    if "organizer" not in asked:
+        others.append("organizer_name")
+    nothing_else = all(getattr(found, f) is None for f in others)
     if len(asked) == 1 and len(text_fields) == 1 and nothing_else and len(answer.split()) <= 8:
         # the reply as a whole is the answer, even when a part of it also looked like something else
-        return found.model_copy(update={answers[text_fields[0]]: answer})
+        return EventRequirements.model_validate({**found.model_dump(exclude_unset=True), answers[text_fields[0]]: answer})
     return found

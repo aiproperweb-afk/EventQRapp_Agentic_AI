@@ -5,13 +5,14 @@ Python service for LGPSM, built with FastAPI and LangGraph.
 ## What works today (playbook version 2, phases 1–6)
 
 - **Root graph:** conversation subgraph, then planning subgraph once the requirements are complete.
-- **Conversation:** intent detection, requirement extraction, platform matching, completeness check, clarification with
-  interrupt/resume on the same thread. A model's value is kept only when the user's own words support it; a rule-based reading
-  fills gaps and is the fallback.
-- **Required details** (as in Add Event): title, category (and its kind when it has kinds), date, location, host name, 10-digit
-  contact number; administrators also name the organizer.
-- **Planning:** one typed `EventPlan` following the platform's rules: category ids, entry session, invitation type, RSVP and the
-  price. Every value records whether the user confirmed it or the agent suggested it, and suggestions are listed as assumptions.
+- **No assumptions:** what the user says is taken and not asked again; everything else is asked as a question with options to pick
+  or a box to type in, up to four at a time. Unclear values (a date without a year, "6:00", part of a name, anything only the
+  model read) are offered to confirm. Answers are checked by rule. See `design/ARCHITECTURE.md` 2.5.
+- **Details asked** (as in Add Event): title, category (and its kind), date, start and end, location, host name, 10-digit contact
+  number, invitation type, RSVP and its last date, food preference and choices, one or several sessions, description; optionally
+  the number of guests; administrators first name the organizer.
+- **Planning:** one typed `EventPlan` built from the answers and the platform's settings, following its rules. Every value records
+  whether the user or the platform set it.
 - **Platform reads:** as the signed-in user: profile, categories, the administrator's switches, price and GST, organizers.
 - **Price:** set only by the administrator and never taken from the user. There are no ticket tiers and no capacity.
 - **Restrictions:** the assistant only plans new events. Payments and billing, passwords, personal data, accounts, invitations,
@@ -30,14 +31,22 @@ it is never stored or logged.
 | Request | Purpose |
 |---|---|
 | `POST /api/agent/threads` `{"message": "...", "organizer_id": "..."}` | Start a conversation (`organizer_id` is optional, administrators only) |
-| `POST /api/agent/threads/{thread_id}/messages` | Answer a question, or ask something new |
+| `POST /api/agent/threads/{thread_id}/messages` `{"answers": {"start_time": "18:00"}, "message": "..."}` | Answer the questions (by id), type a message, or both; or ask something new |
 | `GET /api/agent/threads/{thread_id}` | Where it stands, with the messages |
 | `GET /api/health` | Health check |
 | `POST /api/chat` | Old plain model chat, without sign-in or restrictions. **Off** unless `AGENT_ENABLE_PLAIN_CHAT=true`; local development only |
 
-The reply holds `thread_id`, `status`, `reply` (text to show), `intent`, `missing_fields`, `questions`, `plan`, `error` and `restricted`.
+The reply holds `thread_id`, `status`, `reply` (text to show), `intent`, `collected` (what is known so far), `questions`,
+`missing_fields`, `plan`, `error` and `restricted`. Each question is:
+
+```json
+{"id": "start_time", "header": "Start time", "type": "time", "text": "What time does it start?",
+ "options": [{"value": "10:00", "label": "10:00 AM"}], "allow_custom": true, "required": true}
+```
+
+Send an option's `value`, or the typed text, under the question's `id`.
 Errors: 401 sign in again, 403 not allowed (check-in staff cannot create events), 404 not your conversation, 409 previous message
-still running, 422 invalid request, 429 too many requests, 503 backend or database unavailable.
+still running or answers sent when nothing was asked, 422 invalid request or an answer to a question that was not asked, 429 too many requests, 503 backend or database unavailable.
 
 **Where the backend is:** `AGENT_LGPSM_BACKEND_BASE_URL`. The default is the deployed server; point it at a local or test backend
 while developing, because users' tokens are sent there.
@@ -62,11 +71,11 @@ Without a `platform` argument the agent cannot ask the backend: the category sta
 
 | `status` | Meaning |
 |---|---|
-| `needs_input` | Paused; `__interrupt__[0].value` holds `missing_fields`, `questions` and `question`. Send the answer on the same thread. |
+| `needs_input` | Paused; `__interrupt__[0].value` holds `questions`, `collected`, `missing_fields` and `question` (as text). Reply on the same thread with `answers={...}` and/or `user_request`. |
 | `plan_ready` | `event_plan` holds the plan. |
 | `planning_failed` | `planning_error` holds `code`, `message`, `fields`, `details`. |
 | `general_query_handled`, `update_event_deferred`, `manage_sessions_deferred` | Not an event-creation request. |
-| `max_iterations_reached` | Eight rounds did not complete the requirements. |
+| `max_iterations_reached` | Four rounds in a row added nothing, or thirty rounds passed. |
 | `not_permitted` | The request is something the assistant does not do; `reply` says why and gives the steps. |
 
 Run records are `waiting` (paused for an answer), `completed` or `failed`. A new request after a finished one starts with empty
@@ -78,7 +87,7 @@ requirements. `user_id` is required and must come from authentication, never fro
 - `app/core/`: application configuration.
 - `app/graph/`: state, root graph, `conversation/`, `planning/`; `review/` and `execution/` are placeholders.
 - `app/schemas/`: requirement, plan, chat and persistence models.
-- `app/prompts/`: prompts (intent, extraction, planning; the rest are placeholders).
+- `app/prompts/`: prompts (intent, extraction, description suggestion; the rest are placeholders).
 - `app/persistence/`: MongoDB checkpointer, repositories and indexes.
 - `app/services/`: model access, platform access, policy and privacy rules, billing rates, API replies, agent, thread and approval services.
 - `app/utils/`: date, time and phone reading, errors.
@@ -102,6 +111,14 @@ AGENT_TEST_MONGO_URI=mongodb://localhost:27017 pytest    # adds the database tes
 AGENT_TEST_BACKEND_DIR=../Project/Backend/LGPSM-backend AGENT_TEST_MONGO_URI=mongodb://localhost:27017 pytest
 ruff check app tests
 ```
+
+### Try the conversation
+
+```bash
+python notebooks/notebook_support.py            # in the terminal, against the stand-in backend; add --model to use Ollama
+```
+
+Pick an option by its number or type an answer. Nothing is sent anywhere and nothing is created.
 
 ### Notebooks (visual checks)
 

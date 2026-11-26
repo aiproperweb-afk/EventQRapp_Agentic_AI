@@ -16,8 +16,13 @@ def _is_object_id(value: str) -> bool:
 
 def get_current_user(client: BackendClient) -> CurrentUser:
     """The owner of the client's token, as the backend knows them."""
+    raw = client.get("/api/users/profile")
+    if isinstance(raw, dict):
+        profile = raw.get("profile") or {}
+        name = profile.get("organizationName") if profile.get("organizationType") != "INDIVIDUAL" else None
+        raw = {**raw, "phone": raw.get("phone") or "", "organization_name": name or ""}
     try:
-        return CurrentUser.model_validate(client.get("/api/users/profile"))
+        return CurrentUser.model_validate(raw)
     except ValidationError:
         raise BackendError("BAD_RESPONSE", "The signed-in account could not be read.") from None
 

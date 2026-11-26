@@ -31,6 +31,9 @@ _DATE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
 
 _CLOCK = r"(?:[01]?\d|2[0-3])(?::[0-5]\d)?\s*(?:[ap]\.?m\.?(?![a-z]))?"
 _TIME_RANGE = re.compile(rf"(?<![\d:/.-])(?P<a>{_CLOCK})\s*(?:-|–|to|until|till)\s*(?P<b>{_CLOCK})(?![\d:/-])", re.IGNORECASE)
+_ENDS = re.compile(r"(?:\b(?:end(?:s|ing)?(?:\s+time)?(?:\s+(?:is|at|by))?|finish(?:es|ing)?(?:\s+(?:at|by))?|clos(?:es|ing)(?:\s+at)?|till|until|up ?to)\b\s*:?\s*)$", re.IGNORECASE)
+# a bare "6:00" could be morning or evening: hours people use for both, written without am/pm or a leading zero
+_EITHER_HALF = re.compile(r"^[1-7](?::[0-5]\d)?$")
 _TIME_SINGLE = re.compile(
     r"(?<![\d:/.-])(?P<a>(?:(?:[01]?\d|2[0-3]):[0-5]\d\s*(?:[ap]\.?m\.?(?![a-z]))?|(?:1[0-2]|0?[1-9])\s*[ap]\.?m\.?(?![a-z]))|\bnoon\b)",
     re.IGNORECASE,
@@ -178,3 +181,107 @@ def resolve_times(phrase: str) -> tuple[time, time | None] | None:
     if start and end and hint == "pm" and start >= end:
         start = _clock(parts["a"], "am")
     return (start, end) if start and end else None
+
+
+def clock_label(value: time) -> str:
+    return f"{value:%I:%M %p}".lstrip("0")
+
+
+def date_label(value: date) -> str:
+    return f"{value:%A}, {value.day} {value:%B %Y}"
+
+
+def _unclear(clock: str, other: str | None = None) -> bool:
+    if not _EITHER_HALF.match(clock.strip()):
+        return False
+    # "6:00 to 18:00" is clearly a 24-hour clock
+    return not (other and re.match(r"^(?:1[3-9]|2[0-3])", other.strip()))
+
+
+def _halves(value: time) -> tuple[time, time]:
+    hour = value.hour % 12
+    return time(hour, value.minute), time(hour + 12, value.minute)
+
+
+@dataclass(frozen=True)
+class ReadTimes:
+    """The times written in a text. An entry of `unclear` holds the two readings of a time that could be morning or evening."""
+
+    start: time | None = None
+    end: time | None = None
+    unclear: dict[str, tuple[time, time]] = field(default_factory=dict)
+
+
+def read_times(text: str) -> ReadTimes:
+    """Start and end times as the user gave them. A single time is the start unless the words before it say it is the end."""
+    cleaned = _without_dates(text or "")
+    found: dict[str, time] = {}
+    unclear: dict[str, tuple[time, time]] = {}
+
+    def keep(name: str, value: time | None, written: str, other: str | None = None) -> None:
+        if value is None or name in found or name in unclear:
+            return
+        if _unclear(written, other):
+            unclear[name] = _halves(value)
+        else:
+            found[name] = value
+
+    for match in _TIME_RANGE.finditer(cleaned):
+        a, b = match["a"], match["b"]
+        if not re.search(r"[ap]\.?m|:", a + b, re.IGNORECASE):
+            continue
+        times = resolve_times(match.group(0))
+        if not times:
+            continue
+        meridiem = re.search(r"[ap]\.?m", b, re.IGNORECASE)
+        # "6 to 8pm" says which half of the day both are in
+        keep("start", times[0], "" if meridiem else a, b)
+        keep("end", times[1], b, a)
+        return ReadTimes(found.get("start"), found.get("end"), unclear)
+    for match in _TIME_SINGLE.finditer(cleaned):
+        name = "end" if _ENDS.search(cleaned[: match.start()]) else "start"
+        keep(name, _clock(match["a"]), match["a"])
+    return ReadTimes(found.get("start"), found.get("end"), unclear)
+
+
+def date_choices(phrase: str, today: date) -> list[tuple[str, str]] | None:
+    """None when a date phrase means exactly one thing. Otherwise the readings to choose from, as (ISO value, label).
+
+    Unclear: no year, "next Friday", and numbers such as 03/04/2027 that could be day/month or month/day.
+    """
+    found = _find_dates(phrase or "")[:2]
+    if not found:
+        return None
+    parts = [(kind, match.groupdict()) for _, _, kind, match in found]
+    relative = [p for kind, p in parts if kind == "relative" and p["rel"].lower().split()[-1] in _WEEKDAYS]
+    swappable = [p for kind, p in parts if kind == "numeric" and int(p["d"]) <= 12 and int(p["m"]) <= 12 and p["d"] != p["m"]]
+    no_year = [p for kind, p in parts if kind not in ("iso", "numeric", "relative") and not p.get("y")]
+    if not (relative or swappable or no_year):
+        return None
+    resolved = resolve_dates(phrase, today)
+    if resolved is None:
+        return None
+
+    def option(start: date, end: date) -> tuple[str, str]:
+        if end == start:
+            return start.isoformat(), date_label(start)
+        return f"{start.isoformat()} to {end.isoformat()}", f"{date_label(start)} to {date_label(end)}"
+
+    readings = [(resolved.start, resolved.end)]
+    try:
+        if swappable:
+            p = swappable[0]
+            other = date(int(p["y"]), int(p["d"]), int(p["m"]))
+            readings.append((other, other))
+        elif relative:
+            readings.append((resolved.start + timedelta(days=7), resolved.end + timedelta(days=7)))
+        else:
+            years = {int(p["y"]) for _, p in parts if p.get("y")}
+            if years:  # "2 March to 3 March 2027": the year that was written is the first reading
+                year = years.pop()
+                readings.insert(0, (resolved.start.replace(year=year), resolved.end.replace(year=year)))
+            else:
+                readings.append((resolved.start.replace(year=resolved.start.year + 1), resolved.end.replace(year=resolved.end.year + 1)))
+    except ValueError:  # 29 February has no next year's twin
+        pass
+    return [option(start, end) for start, end in dict.fromkeys(readings) if end >= start]

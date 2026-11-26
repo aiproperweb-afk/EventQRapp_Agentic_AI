@@ -1,6 +1,6 @@
 ---
 title: "LGPSM Agentic AI: Implementation Playbook"
-subtitle: "Version 2.0 · 26 November 2026 · replaces the playbook of 27 October 2026"
+subtitle: "Version 2.1 · 26 November 2026 · replaces the playbook of 27 October 2026"
 ---
 
 # How to use it
@@ -34,7 +34,7 @@ Dropped from version 1: ticket tiers and the ticket worker, the capacity require
 - Follow `design/ARCHITECTURE.md`. Inspect the code and the real backend before editing; never assume an endpoint or field.
 - **Restricted tasks** (architecture 2.4): no payments or billing, passwords, personal data, account changes, invitations, changes to existing events, staff or platform settings. Refuse with the steps; never add a tool or call for them. A new backend call needs an entry in the allowed list and a reason.
 - **Price is the administrator's.** Never accept, invent or change a rate, GST or ticket price. Show what the backend (or the platform default, labelled as such) says.
-- Facts come only from the user's words; anything the agent fills in is marked suggested and listed as an assumption.
+- **No assumptions** (architecture 2.5). Event details come only from the user's words, choices and accepted offers. Anything missing or unclear is asked as a question with options or a box to type in; what the user already gave is never asked again. No default stands in for an answer.
 - Identity, role and permissions come from the caller's authentication, never from the conversation.
 - The model never reaches databases or APIs. Business data changes only through authorized backend calls.
 - Creating an event makes it live; the agent never sends invitations, takes payments, cancels or deletes.
@@ -45,7 +45,7 @@ Dropped from version 1: ticket tiers and the ticket worker, the capacity require
 
 # Done: phases 1–6
 
-Root graph (conversation, then planning); MongoDB checkpoints and agent records with expiring per-thread locks; intent and extraction with grounding and a rule-based fallback; required details title, category, date, location, host name, contact number; a typed EventPlan with sources, assumptions, entry session, RSVP, invitation type and the price estimate. Phase 6 added the agent HTTP API with sign-in through the backend, read tools, category and organizer matching, the administrator's switches and price, and the restrictions: redaction, refusals with steps, and a fixed list of allowed calls. Checks: `pytest` (with `AGENT_TEST_BACKEND_DIR` for the real-backend contract tests), `ruff check app tests`, the six notebooks.
+Root graph (conversation, then planning); MongoDB checkpoints and agent records with expiring per-thread locks; intent and extraction with grounding and a rule-based fallback; questions with options for every detail still missing, unclear or unusable (title, category, date, start and end, location, host, contact number, invitation type, RSVP, food preference, sessions, guest count, description), answered by id or in free text; a typed EventPlan with sources, notes and the price estimate. Phase 6 added the agent HTTP API with sign-in through the backend, read tools, category and organizer matching, the administrator's switches and price, and the restrictions: redaction, refusals with steps, and a fixed list of allowed calls. Checks: `pytest` (with `AGENT_TEST_BACKEND_DIR` for the real-backend contract tests), `ruff check app tests`, the six notebooks.
 
 # Phase 6: Connect (sign-in, API, platform reads)
 
@@ -72,7 +72,7 @@ Root graph (conversation, then planning); MongoDB checkpoints and agent records 
 
 **Prompt**
 
-> Implement phase 7 in `app/graph/planning/validation.py`. Check the schedule (not past, ordered), session bounds, names and order, title limit of the card design, category, host and number, RSVP rules and invitation type rules. Send fixable problems back to the conversation as questions instead of ending in `planning_failed`. When the user asks for a number of sessions without naming them, suggest names and times with one model call, validated, marked suggested; otherwise keep the entry session. Do not add a model evaluator or optimiser. Add tests for each rule and for the question loop. Stop after phase 7.
+> Implement phase 7 in `app/graph/planning/validation.py`. The conversation already asks again for a past or unordered schedule, an RSVP date out of range, sessions outside the event and bad text or number lengths (`requirement_problems`): move these rules together and add the rest (session order, the title limit of a chosen card design, category still active). Every fixable problem becomes a question, not `planning_failed`. When the user asks for a number of sessions without naming them, offer "Suggest them" as an option in the session question; suggested sessions are validated, shown, and used only when the user accepts. Do not add a model evaluator or optimiser. Add tests for each rule and for the question loop. Stop after phase 7.
 
 # Phase 8: Plan approval
 
@@ -80,12 +80,12 @@ Root graph (conversation, then planning); MongoDB checkpoints and agent records 
 
 **Acceptance gate**
 
-- Approve, edit and reject persist and resume on the same thread.
+- Approve, edit and reject persist and resume on the same thread; the decision is asked as a question with those options.
 - Stale, repeated or other users' decisions are refused; edits need new approval.
 
 **Prompt**
 
-> Implement phase 8 (`app/graph/review/`, `app/api/routes/approvals.py`, `app/schemas/approval.py`). Store an approval with the plan snapshot and version, interrupt, and show a summary: details with their sources, assumptions, the price per invitation plus GST and any estimate, and that the event is live once created while guests receive nothing until invitations are sent. Accept approve, edit (turn the request into a typed patch, re-plan only what changed, validate, ask again) and reject. Provide a reusable check that write tools must call. Edit requests go through the same policy screening as messages. Stop after phase 8.
+> Implement phase 8 (`app/graph/review/`, `app/api/routes/approvals.py`, `app/schemas/approval.py`). Store an approval with the plan snapshot and version, interrupt, and show a summary: details with their sources, notes, the price per invitation plus GST and any estimate, and that the event is live once created while guests receive nothing until invitations are sent. Accept approve, edit (turn the request into a typed patch, re-plan only what changed, validate, ask again) and reject. Provide a reusable check that write tools must call. Edit requests go through the same policy screening as messages. Stop after phase 8.
 
 # Phase 9: Write tools
 
@@ -124,7 +124,7 @@ Root graph (conversation, then planning); MongoDB checkpoints and agent records 
 
 **Prompt**
 
-> Implement phase 11: a chat entry in the web, then the app, calling the agent API with the signed-in session. Show questions, refusals with their steps, the plan with confirmed and suggested values, the price, approve / edit / reject, progress and the link to the created event. Handle waiting, failure and reconnecting to an unfinished thread. Follow each project's existing patterns. Stop after phase 11.
+> Implement phase 11: a chat entry in the web, then the app, calling the agent API with the signed-in session. Render each question with its options to select and a box to type in (date and time pickers for those kinds), submit the round's answers by question id, and show what has been collected. Show refusals with their steps, the plan, the price, approve / edit / reject, progress and the link to the created event. Handle waiting, failure and reconnecting to an unfinished thread. Follow each project's existing patterns. Stop after phase 11.
 
 # Phase 12: Hardening
 
@@ -140,10 +140,10 @@ Root graph (conversation, then planning); MongoDB checkpoints and agent records 
 
 # Final checklist
 
-- [ ] Asks only for required, missing or unusable details
-- [ ] Never invents facts and never sets a price
+- [ ] Asks only for missing, unclear or unusable details, as questions with options or typing
+- [ ] Never assumes or invents a detail, and never sets a price
 - [ ] Resumes after delay or restart on the same thread
-- [ ] Typed plan with sources, assumptions and price
+- [ ] Typed plan with sources, notes and price
 - [ ] Nothing the backend would refuse reaches approval
 - [ ] One approval of the exact version; writes check it themselves
 - [ ] One event and its sessions, verified, no duplicates

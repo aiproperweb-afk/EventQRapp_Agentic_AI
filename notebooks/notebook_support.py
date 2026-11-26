@@ -13,6 +13,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+_CHATS = itertools.count(1)
+
 NOTEBOOKS = (
     ("root_workflow_alignment.ipynb", "Overview: whole workflow and phase status"),
     ("event_agent_workflow.ipynb", "End to end: request, clarification, plan"),
@@ -32,16 +34,15 @@ def use_model(real: bool = False) -> None:
     `use_model(True)` uses the configured Ollama model (slower, and its wording changes from run to run).
     """
     from app.graph.conversation import nodes as conversation
-    from app.graph.planning import nodes as planning
     from app.services.llm import get_chat_model
 
     if real:
-        conversation.get_chat_model = planning.get_chat_model = get_chat_model
+        conversation.get_chat_model = get_chat_model
         print("Model: the configured Ollama model")
         return
     offline = MagicMock(name="offline-model")
     offline.with_structured_output.return_value.invoke.side_effect = ConnectionError("model switched off")
-    conversation.get_chat_model = planning.get_chat_model = lambda: offline
+    conversation.get_chat_model = lambda: offline
     print("Model: switched off (rule-based path). Call use_model(True) to use Ollama.")
 
 
@@ -83,21 +84,78 @@ def sample_platform(who: str = "organizer", organizer_id: str | None = None, bac
     return BackendPlatform(client, get_current_user(client), organizer_id), backend
 
 
-def turn(service: Any, thread_id: str, text: str, platform: Any = None) -> dict[str, Any]:
-    """Send one message on a thread and print what the agent did."""
-    user_id = platform.user.user_id if platform else "notebook-user"
-    result = service.invoke({"thread_id": thread_id, "user_id": user_id, "user_request": text}, platform=platform)
-    print(f"you    > {text}")
+def turn(service: Any, thread_id: str, text: str = "", platform: Any = None, **answers: str) -> dict[str, Any]:
+    """Send a message, or answers to the pending questions (by question id), and print what the agent did."""
     from app.services.agent_replies import build_reply
 
+    user_id = platform.user.user_id if platform else "notebook-user"
+    result = service.invoke({"thread_id": thread_id, "user_id": user_id, "user_request": text}, platform=platform, answers=answers or None)
+    if text:
+        print(f"you    > {text}")
+    for name, value in answers.items():
+        print(f"you    > [{name}] {value}")
     print(f"status > {result.get('status')}   intent: {result.get('intent')}")
-    print("agent  > " + build_reply(thread_id, result).reply.replace("\n", "\n         "))
-    known = {k: v for k, v in (result.get("requirements") or {}).items() if v}
-    if known:
-        print(f"known  > {known}")
+    reply = build_reply(thread_id, result)
+    if reply.status == "needs_input":
+        show_questions(reply)
+    else:
+        print("agent  > " + reply.reply.replace("\n", "\n         "))
     if result.get("event_plan"):
         show_plan(result["event_plan"])
     print()
+    return result
+
+
+def show_questions(reply: Any) -> None:
+    """What a chat screen would show: any notice, what is known, and the questions with their options."""
+    notice = reply.reply.split("To continue with your event:")[0] if reply.restricted else ""
+    if notice:
+        print("agent  > " + notice.strip().replace("\n", "\n         "))
+    if reply.collected:
+        print("agent  > So far I have: " + "; ".join(f"{k}: {v}" for k, v in reply.collected.items()))
+    table(["Question id", "Question", "Options to pick", "May type?"], [
+        [q.id, q.text, " | ".join(f"{o.label}  [{o.value}]" if o.label != o.value else o.label for o in q.options) or "-", "yes" if q.allow_custom else "options"]
+        for q in reply.questions
+    ])
+    if len(reply.missing_fields) > len(reply.questions):
+        print(f"still to come: {', '.join(m for m in reply.missing_fields if m not in [q.id for q in reply.questions])}")
+
+
+def chat(service: Any = None, platform: Any = None, ask: Any = input) -> dict[str, Any]:
+    """Try it yourself: describe the event, then pick an option by its number or type an answer. An empty first line ends it."""
+    from app.services.agent_replies import build_reply
+
+    service = service or memory_service()
+    platform = platform or sample_platform()[0]
+    thread = f"chat-{next(_CHATS)}"
+    user = platform.user.user_id
+    message = ask("Describe the event you want to create: ").strip()
+    result: dict[str, Any] = {}
+    answers: dict[str, str] = {}
+    while message or answers:
+        result = service.invoke({"thread_id": thread, "user_id": user, "user_request": message}, platform=platform, answers=answers or None)
+        reply = build_reply(thread, result)
+        if reply.status != "needs_input":
+            print("\n" + reply.reply)
+            if reply.plan:
+                show_plan(reply.plan)
+            break
+        if reply.restricted:
+            print("\n" + reply.reply.split("To continue with your event:")[0].strip())
+        if reply.collected:
+            print("\nSo far I have: " + "; ".join(f"{k}: {v}" for k, v in reply.collected.items()))
+        message, answers = "", {}
+        for question in reply.questions:
+            print(f"\n{question.text}")
+            for number, option in enumerate(question.options, start=1):
+                print(f"  {number}) {option.label}")
+            typed = ask("Pick a number or type your answer (Enter to leave it for later): " if question.options else "Your answer: ").strip()
+            if typed.isdigit() and question.type != "number" and 1 <= int(typed) <= len(question.options):
+                typed = question.options[int(typed) - 1].value
+            if typed:
+                answers[question.id] = typed
+        if not answers:
+            message = ask("Type a message, or press Enter to stop: ").strip()
     return result
 
 
@@ -108,7 +166,7 @@ def table(headers: list[str], rows: list[list[Any]]) -> None:
 
 
 def show_plan(plan: dict[str, Any]) -> None:
-    """The plan with the source of every value, so suggestions are visible at a glance."""
+    """The plan with where every value came from: the user's answer or the platform."""
     sources = plan["provenance"]
     schedule, bill, rsvp = plan["schedule"], plan["billing"], plan["rsvp"]
     rows = [
@@ -122,15 +180,16 @@ def show_plan(plan: dict[str, Any]) -> None:
         ["Time zone", schedule["time_zone"], sources["time_zone"]],
         ["Invitations", plan["invitation_type"], sources["invitation_type"]],
         ["RSVP", f"until {rsvp['last_date']}" if rsvp["enabled"] else "off", sources["rsvp"]],
+        ["Food preference", ", ".join(plan["food_preference"]["options"]) or "not asked", sources["food_preference"]],
         ["Description", plan["description"] or "(none)", sources.get("description", "-")],
     ]
-    rows += [["Session", f"{s['title']}: {s['start']} to {s['end']}", f"{s['source']}, time: {s['time_source']}"] for s in plan["sessions"]]
+    rows += [["Session", f"{s['title']}: {s['start']} to {s['end']}", sources["sessions"]] for s in plan["sessions"]]
     price = f"₹{bill['rate_per_invitee']} per invitation + {bill['gst_percent']}% GST"
     rows.append(["Price (set by the administrator)", price, f"rate: {bill['rate_source']}, GST: {bill['gst_source']}"])
     if bill["expected_guests"]:
         rows.append(["Estimated cost", f"{bill['expected_guests']} invitations: ₹{bill['subtotal']} + ₹{bill['gst']} GST = ₹{bill['total']}", sources["expected_guests"]])
     table(["Value", "Planned", "Source"], rows)
-    table(["Assumptions to confirm"], [[a] for a in plan["assumptions"]])
+    table(["Before you create it"], [[note] for note in plan["notes"]])
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -266,3 +325,17 @@ def show_graph(graph: Any, xray: bool = False) -> None:
 def links(current: str) -> str:
     """Markdown links between the notebooks."""
     return " · ".join(f"**{title}**" if name == current else f"[{title}]({name})" for name, title in NOTEBOOKS)
+
+
+if __name__ == "__main__":
+    # a conversation in the terminal, against the stand-in backend: python notebooks/notebook_support.py [--model]
+    use_model("--model" in sys.argv)
+
+    def table(headers: list[str], rows: list[list[Any]]) -> None:
+        for row in rows:
+            print("  " + " | ".join(str(cell) for cell in row))
+
+    try:
+        chat()
+    except (KeyboardInterrupt, EOFError):
+        print()

@@ -14,8 +14,7 @@ def offline_model(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     model = MagicMock(name="offline-model")
     model.invoke.side_effect = ConnectionError("no model in tests")
     model.with_structured_output.return_value.invoke.side_effect = ConnectionError("no model in tests")
-    for target in ("app.graph.conversation.nodes.get_chat_model", "app.graph.planning.nodes.get_chat_model"):
-        monkeypatch.setattr(target, lambda: model)
+    monkeypatch.setattr("app.graph.conversation.nodes.get_chat_model", lambda: model)
     return model
 
 

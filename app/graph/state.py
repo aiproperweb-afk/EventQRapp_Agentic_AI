@@ -48,8 +48,17 @@ class EventAgentState(TypedDict, total=False):
     intent: str
     requirements: dict[str, Any]
     missing_fields: list[str]
+    # the questions waiting for an answer, what came back, and why a detail is asked (with the readings offered), by detail
+    pending_questions: list[dict[str, Any]]
+    answers: dict[str, str]
+    candidates: dict[str, dict[str, Any]]
     clarifications: dict[str, str]
-    platform_problems: dict[str, str]
+    platform_problems: dict[str, dict[str, Any]]
+    collected: dict[str, str]
+    unclear_reply: bool
+    # question rounds in a row that added nothing, and the details as they were at the last one
+    stalled: int
+    last_requirements: dict[str, Any] | None
     # what this turn asked for that the assistant refuses: the reply to show, the subjects, and whether nothing else was asked
     notice: str
     restricted: list[str]

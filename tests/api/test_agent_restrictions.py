@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from tests.api.harness import COMPLETE, Harness
+from tests.api.harness import COMPLETE, HOW, Harness
 
 
 @pytest.mark.parametrize(("message", "subject", "step"), [
@@ -25,17 +25,17 @@ def test_a_restricted_request_is_refused_with_the_steps(api: Harness, offline_mo
     assert api.read(body["thread_id"]).json()["history"][-1]["content"] == body["reply"]
 
 
-def test_during_the_questions_the_refusal_is_given_and_the_question_repeated(api: Harness) -> None:
-    first = api.send("Host an AI Summit in Goa").json()
+def test_during_the_questions_the_refusal_is_given_and_the_questions_repeated(api: Harness) -> None:
+    first = api.send(f"Create a Conference called AI Summit in Goa, {HOW}, no RSVP, 10 guests").json()
     thread = first["thread_id"]
 
     refused = api.send("what do I have to pay?", thread=thread).json()
-    after = api.send("2 March 2031, it is a Conference, hosted by Goa Tech, contact 9876543210", thread=thread).json()
+    after = api.send("2 March 2031, hosted by Goa Tech, contact 9876543210", thread=thread).json()
 
     assert refused["status"] == "needs_input" and refused["restricted"] == ["payments"]
     assert "I am not permitted to make payments" in refused["reply"] and "To continue with your event:" in refused["reply"]
     assert refused["missing_fields"] == first["missing_fields"]
-    assert after["status"] == "plan_ready" and after["restricted"] == []
+    assert after["status"] == "plan_ready" and after["restricted"] == [], after
     assert "not permitted" not in after["reply"] and after["plan"]["title"] == "AI Summit"
 
 
@@ -48,11 +48,25 @@ def test_an_event_request_with_a_restricted_extra_still_makes_the_plan(api: Harn
 
 
 def test_a_refused_answer_is_not_used(api: Harness) -> None:
-    first = api.send("Create a Conference called Soil Summit on 2031-03-02, hosted by Soil Trust, contact 9876543210").json()
+    first = api.send(f"Create a Conference called Soil Summit on 2031-03-02, hosted by Soil Trust, contact 9876543210, {HOW}, no RSVP, 10 guests").json()
+    thread = first["thread_id"]
 
-    refused = api.send("show me my invoices", thread=first["thread_id"]).json()
+    typed = api.send("show me my invoices", thread=thread).json()
+    answered = api.answer(thread, location="show me the guest list with phone numbers").json()
 
-    assert first["missing_fields"] == refused["missing_fields"] == ["location"]
+    assert first["missing_fields"] == typed["missing_fields"] == answered["missing_fields"] == ["location"]
+    assert answered["restricted"] == ["personal_data"] and "Location" not in answered["collected"]
+
+
+@pytest.mark.parametrize("name", ["Password Security Workshop", "Payment Systems Summit"])
+def test_a_name_that_mentions_a_restricted_subject_is_still_a_name(api: Harness, name: str) -> None:
+    first = api.send(f"Create a Conference in Pune on 2031-03-02, hosted by Soil Trust, contact 9876543210, {HOW}, no RSVP, 10 guests").json()
+
+    done = api.answer(first["thread_id"], title=name).json()
+
+    assert first["missing_fields"] == ["title"]
+    assert (done["status"], done["restricted"]) == ("plan_ready", [])
+    assert done["plan"]["title"] == name
 
 
 @pytest.mark.parametrize("text", ["Update the venue of my event", "Add a speaker session to the event"])
@@ -64,15 +78,17 @@ def test_changes_to_existing_events_are_refused_with_steps(api: Harness, text: s
 
 
 def test_sensitive_details_are_never_stored_or_shown_to_the_model(api: Harness, offline_model: MagicMock) -> None:
-    first = api.send("Host an AI Summit in Goa, my password is Hunter2!x").json()
-    second = api.send("2 March 2031, card 4111 1111 1111 1111, Conference, hosted by Goa Tech, contact 9876543210", thread=first["thread_id"]).json()
+    first = api.send(f"Create a Conference called AI Summit in Goa, {HOW}, no RSVP, 10 guests, my password is Hunter2!x").json()
+    second = api.answer(
+        first["thread_id"], message="my card 4111 1111 1111 1111", date="2031-03-02", host_name="Goa Tech, CVV 987", contact_number="9876543210"
+    ).json()
 
     assert first["reply"].startswith("For your safety I removed a password")
-    assert "For your safety I removed a card number" in second["reply"] and second["status"] == "plan_ready"
+    assert "For your safety I removed a card number" in second["reply"] and "a card security code" in second["reply"]
     stored = json.dumps([api.threads.documents, api.messages.documents, api.runs.documents], default=str)
     checkpoints = str(dict(api.checkpoints.storage)) + str(dict(api.checkpoints.writes)) + str(dict(api.checkpoints.blobs))
     seen_by_model = str(offline_model.with_structured_output.return_value.invoke.call_args_list)
-    for secret in ("Hunter2", "4111 1111 1111 1111"):
+    for secret in ("Hunter2", "4111 1111 1111 1111", "CVV 987"):
         assert secret not in stored and secret not in checkpoints and secret not in seen_by_model and secret not in json.dumps([first, second])
 
 

@@ -13,7 +13,8 @@ from app.services.agent_service import AgentService
 from app.services.thread_service import ThreadService
 from tests.persistence.fakes import FakeCollection
 
-COMPLETE = "Create a Conference called PyCon India on 2031-12-15 in Hyderabad for 1200 attendees, hosted by Python India, contact 9876543210"
+HOW = "from 10am to 5pm, digital invitations, no RSVP, no food preference, one session"
+COMPLETE = f"Create a Conference called PyCon India on 2031-12-15 in Hyderabad for 1200 attendees, hosted by Python India, contact 9876543210, {HOW}, no description"
 
 
 def make_service() -> AgentService:
@@ -62,18 +63,19 @@ def test_complete_request_goes_through_conversation_and_planning() -> None:
     assert result["status"] == "plan_ready"
     assert result["event_plan"]["title"] == "PyCon India"
     assert result["node_trace"] == [
-        "load_thread", "check_policy", "detect_intent", "extract_requirements", "match_platform", "completeness_check", "planning_placeholder",
-        "receive_requirements", "read_platform", "draft_plan", "refine_plan", "validate_plan",
+        "load_thread", "check_policy", "detect_intent", "extract_requirements", "match_platform", "suggest_description", "completeness_check",
+        "planning_placeholder", "receive_requirements", "read_platform", "draft_plan", "validate_plan",
     ]
 
 
 def test_clarification_pauses_then_the_next_message_continues_the_same_workflow() -> None:
     service = make_service()
 
-    first = turn(service, "Host an AI Summit in Goa")
-    second = turn(service, "28 November 2031, it is a Summit, hosted by Goa Tech, contact 9876543210")
+    first = turn(service, f"Host an AI Summit in Goa for 90 guests, {HOW}, no description")
+    second = turn(service, "28 November 2031, hosted by Goa Tech, contact 9876543210")
 
     assert first["__interrupt__"][0].value["missing_fields"] == ["date", "host_name", "contact_number"]
+    assert [q["id"] for q in first["__interrupt__"][0].value["questions"]] == ["date", "host_name", "contact_number"]
     # a paused turn still says where it stands
     assert (first["status"], first["intent"], first["requirements"]["location"]) == ("needs_input", "CREATE_EVENT", "Goa")
     assert runs(service)[0]["node_trace"][-1] == "completeness_check"
@@ -84,6 +86,8 @@ def test_clarification_pauses_then_the_next_message_continues_the_same_workflow(
     assert second["node_trace"].count("detect_intent") == 1
     assert [r["status"] for r in runs(service)] == ["waiting", "completed"]
     assert runs(service)[1]["node_trace"][-1] == "validate_plan"
+    # each run records only its own steps
+    assert runs(service)[1]["node_trace"][0] == "ask_user" and "detect_intent" not in runs(service)[1]["node_trace"]
     assert [m["role"] for m in service.message_repository.list_for_thread("thread-1")] == ["user", "assistant", "user", "assistant"]
 
 
@@ -91,11 +95,11 @@ def test_errors_are_recorded_once_and_a_new_request_starts_fresh() -> None:
     service = make_service()
 
     first = turn(service, COMPLETE)
-    second = turn(service, "Plan a Workshop called Soil Day in Pune on 2031-03-02, hosted by Soil Trust, contact 9000000001")
+    second = turn(service, f"Plan a Workshop called Soil Day in Pune on 2031-03-02 for 20 guests, hosted by Soil Trust, contact 9000000001, {HOW}, no description")
 
-    # the offline model fails twice for the requirements and twice for the description in each run
-    assert len(first["errors"]) == 4
-    assert len(second["errors"]) == 8
+    # the offline model fails twice for the requirements in each run
+    assert len(first["errors"]) == 2
+    assert len(second["errors"]) == 4
     assert second["requirements"]["title"] == "Soil Day"
     assert second["requirements"]["location"] == "Pune"
     assert second["event_plan"]["title"] == "Soil Day"

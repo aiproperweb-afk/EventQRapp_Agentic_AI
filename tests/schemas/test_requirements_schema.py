@@ -1,5 +1,6 @@
 """Unit tests for EventRequirements schema and validators."""
 
+import pytest
 
 from app.schemas.requirements import (
     EventRequirements,
@@ -19,6 +20,7 @@ def test_event_requirements_aliases_and_normalization() -> None:
         "host_name": "Cloud India",
         "contact_number": "9876543210",
         "date": "2026-11-20",
+        "time": "whenever",
     })
 
     assert req.title == "Cloud Native Summit"
@@ -29,8 +31,8 @@ def test_event_requirements_aliases_and_normalization() -> None:
     assert req.event_type == "Conference"
     assert req.expected_guests == 500
     assert req.date == "2026-11-20"
-    assert req.is_complete() is True
-    assert req.get_missing_fields() == []
+    assert req.start_time is None  # no time is ever filled in
+    assert req.get_missing_fields() == ["start_time", "end_time", "invitation_type", "session_choice", "description"]
 
 
 def test_missing_fields_detection() -> None:
@@ -65,7 +67,11 @@ def test_requirement_multi_turn_merge() -> None:
     assert merged.expected_guests == 150
     assert len(merged.sessions) == 1
     assert merged.sessions[0].name == "Opening Keynote"
-    assert merged.is_complete() is True
+    assert merged.get_missing_fields() == ["start_time", "end_time", "invitation_type", "session_choice", "description"]
+    done = merged.merge_with(EventRequirements(
+        start_time="10:00", end_time="17:00", invitation_type="PRINT", session_choice="SINGLE", description_choice="NONE",
+    ))
+    assert done.is_complete()
 
 
 def test_session_schema() -> None:
@@ -78,7 +84,8 @@ def test_there_are_no_ticket_prices_or_required_capacity() -> None:
     req = EventRequirements.model_validate({"ticket_tiers": [{"name": "VIP", "price": 999}]})
 
     assert "ticket_tiers" not in req.model_dump()
-    assert "expected_guests" not in req.get_missing_fields()
+    assert "capacity" not in req.get_missing_fields()
+    assert "expected_guests" not in EventRequirements(expected_guests_skipped=True).get_missing_fields()
 
 
 def test_intent_output_schema() -> None:
@@ -88,6 +95,31 @@ def test_intent_output_schema() -> None:
 
 
 def test_get_missing_fields_helper_handles_dict_and_none() -> None:
-    assert len(get_missing_fields(None)) == 6
-    assert get_missing_fields({"title": "Test"}) == ["category", "date", "location", "host_name", "contact_number"]
+    everything = get_missing_fields(None)
+    assert everything == [
+        "title", "category", "date", "start_time", "end_time", "location", "host_name", "contact_number", "invitation_type", "session_choice",
+        "expected_guests", "description",
+    ]
+    assert get_missing_fields({"title": "Test", "invitation_type": "nonsense"}) == everything[1:]
 
+
+
+DIGITAL = {"invitation_type": "DIGITAL"}
+
+
+def test_rsvp_and_food_are_asked_only_when_they_apply() -> None:
+    assert {"rsvp", "food"} <= set(get_missing_fields(DIGITAL))
+    assert not {"rsvp", "food"} & set(get_missing_fields({"invitation_type": "PRINT"}))
+    assert not {"rsvp", "food"} & set(get_missing_fields(DIGITAL, rsvp_offered=False, food_offered=False))
+    assert {"rsvp_last_date", "food_options"} <= set(get_missing_fields({**DIGITAL, "rsvp": True, "food": True}))
+
+
+@pytest.mark.parametrize(("change", "missing"), [
+    ({"session_choice": "MULTIPLE"}, True),
+    ({"session_choice": "MULTIPLE", "sessions": [{"name": "Talk", "start_time": "10:00"}]}, True),
+    ({"session_choice": "MULTIPLE", "session_count": 2, "sessions": [{"name": "Talk", "start_time": "10:00", "end_time": "11:00"}]}, True),
+    ({"session_choice": "MULTIPLE", "sessions": [{"name": "Talk", "start_time": "10:00", "end_time": "11:00"}]}, False),
+    ({"session_choice": "SINGLE"}, False),
+])
+def test_sessions_are_asked_until_each_has_its_times(change: dict, missing: bool) -> None:
+    assert ("sessions" in get_missing_fields(change)) is missing

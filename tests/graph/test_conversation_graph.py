@@ -8,7 +8,8 @@ from langgraph.types import Command
 
 from app.graph.conversation.graph import build_conversation_graph
 from app.graph.conversation.nodes import (
-    MAX_EXTRACTION_ITERATIONS,
+    MAX_QUESTION_ROUNDS,
+    MAX_STALLED_ROUNDS,
     detect_intent,
     extract_requirements,
     load_thread,
@@ -136,7 +137,8 @@ def test_complete_request_extraction_and_planning_transition() -> None:
     config = {"configurable": {"thread_id": "t-complete-1"}}
 
     complete_prompt = (
-        "Create a Conference called PyCon India on 2031-12-15 in Hyderabad for 1200 attendees, hosted by Python India, contact 9876543210"
+        "Create a Conference called PyCon India on 2031-12-15 from 10am to 5pm in Hyderabad for 1200 attendees, hosted by Python India, "
+        "contact 9876543210, digital invitations, no RSVP, no food preference, one session, no description"
     )
 
     result = graph.invoke(
@@ -161,6 +163,7 @@ def test_complete_request_extraction_and_planning_transition() -> None:
         "detect_intent",
         "extract_requirements",
         "match_platform",
+        "suggest_description",
         "completeness_check",
         "planning_placeholder",
     ]
@@ -225,6 +228,17 @@ def test_resume_with_same_thread_and_accumulates_requirements() -> None:
         config=config,
     )
 
+    # only what is still missing is asked: nothing the user already said
+    asked = turn2_res["__interrupt__"][0].value["missing_fields"]
+    assert asked == ["start_time", "end_time", "invitation_type", "session_choice", "description"]
+
+    turn3_res = graph.invoke(
+        Command(resume={"answers": {"start_time": "10:00", "end_time": "17:00", "invitation_type": "PRINT"}}),
+        config=config,
+    )
+    assert turn3_res["__interrupt__"][0].value["missing_fields"] == ["session_choice", "description"]
+    turn2_res = graph.invoke(Command(resume={"answers": {"session_choice": "SINGLE", "description": "NONE"}}), config=config)
+
     # Accumulation check: previous fields retained, new fields populated!
     final_req = turn2_res["requirements"]
     assert final_req["title"] == "AI Summit"
@@ -275,29 +289,26 @@ def test_invalid_structured_output_handling_and_repair() -> None:
 # 10. Bounded Behavior: No Infinite Extraction Loops
 # -------------------------------------------------------------------------
 def test_bounded_behavior_prevents_infinite_loops() -> None:
-    """Repeated clarification cycles must not loop indefinitely and terminate safely."""
+    """Rounds that add nothing end the conversation instead of repeating for ever."""
     graph = build_conversation_graph(checkpointer=MemorySaver())
     config = {"configurable": {"thread_id": "t-infinite-loop-guard"}}
 
-    # Start with empty/incomplete request
-    res = graph.invoke(
-        {
-            "user_id": "u1",
-            "user_request": "create event",
-            "iteration": MAX_EXTRACTION_ITERATIONS - 1,  # near limit
-        },
-        config=config,
-    )
+    res = graph.invoke({"user_id": "u1", "user_request": "create event"}, config=config)
 
-    if "__interrupt__" in res:
-        # Resume with non-informative input that still leaves required fields missing
-        res = graph.invoke(
-            Command(resume="still no details"),
-            config=config,
-        )
+    for _ in range(MAX_STALLED_ROUNDS):
+        assert "__interrupt__" in res
+        res = graph.invoke(Command(resume="still no details"), config=config)
 
-    # When iteration reaches MAX_EXTRACTION_ITERATIONS, it routes to handle_max_iterations
     assert res["status"] == "max_iterations_reached"
     assert "handle_max_iterations" in res["node_trace"]
-    assert any("Maximum extraction iterations reached" in err for err in res.get("errors", []))
+    assert any("went on too long" in err for err in res.get("errors", []))
 
+
+def test_progress_keeps_the_questions_going_and_an_absolute_bound_still_applies() -> None:
+    graph = build_conversation_graph(checkpointer=MemorySaver())
+    config = {"configurable": {"thread_id": "t-progress"}}
+    res = graph.invoke({"user_id": "u1", "user_request": "create event", "iteration": MAX_QUESTION_ROUNDS - 1}, config=config)
+
+    res = graph.invoke(Command(resume={"answers": {"title": "Soil Summit"}}), config=config)
+
+    assert res["status"] == "max_iterations_reached"

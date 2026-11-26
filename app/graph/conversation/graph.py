@@ -3,6 +3,7 @@
 from langgraph.graph import END, START, StateGraph
 
 from app.graph.conversation.nodes import (
+    apply_answers,
     ask_user,
     check_policy,
     completeness_check,
@@ -17,8 +18,10 @@ from app.graph.conversation.nodes import (
     match_platform,
     planning_placeholder,
     respond,
+    suggest_description,
 )
 from app.graph.conversation.routing import (
+    route_after_answers,
     route_by_completeness,
     route_by_intent,
     route_by_policy,
@@ -35,8 +38,10 @@ def build_conversation_graph(checkpointer=None):
     graph.add_node("check_policy", check_policy)
     graph.add_node("handle_restricted", handle_restricted)
     graph.add_node("detect_intent", detect_intent)
+    graph.add_node("apply_answers", apply_answers)
     graph.add_node("extract_requirements", extract_requirements)
     graph.add_node("match_platform", match_platform)
+    graph.add_node("suggest_description", suggest_description)
     graph.add_node("completeness_check", completeness_check)
     graph.add_node("ask_user", ask_user)
 
@@ -53,8 +58,10 @@ def build_conversation_graph(checkpointer=None):
     graph.add_edge(START, "load_thread")
     graph.add_edge("load_thread", "check_policy")
     graph.add_conditional_edges(
-        "check_policy", route_by_policy, ["detect_intent", "handle_restricted", "extract_requirements", "completeness_check"]
+        "check_policy", route_by_policy, ["detect_intent", "handle_restricted", "apply_answers", "completeness_check"]
     )
+    # what is left of a reply after its answers are taken is read like any message
+    graph.add_conditional_edges("apply_answers", route_after_answers, ["extract_requirements", "match_platform"])
     graph.add_edge("handle_restricted", END)
 
     # Intent routing
@@ -69,9 +76,10 @@ def build_conversation_graph(checkpointer=None):
         },
     )
 
-    # Creation flow: extraction -> platform matching -> completeness
+    # Creation flow: extraction -> platform matching -> an asked-for suggestion -> completeness
     graph.add_edge("extract_requirements", "match_platform")
-    graph.add_edge("match_platform", "completeness_check")
+    graph.add_edge("match_platform", "suggest_description")
+    graph.add_edge("suggest_description", "completeness_check")
 
     # Completeness routing: loop or transition to planning placeholder
     graph.add_conditional_edges(

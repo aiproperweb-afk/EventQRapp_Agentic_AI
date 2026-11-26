@@ -29,6 +29,11 @@ def answering_with(model: MagicMock, payload: dict) -> None:
     model.with_structured_output.return_value.invoke.return_value = EventRequirements.model_validate(payload)
 
 
+def replying(text: str, asked: list[str]) -> dict:
+    """The state of a typed reply while the questions in `asked` are open."""
+    return {"user_request": text, "missing_fields": asked, "pending_questions": [{"id": name} for name in asked], "requirements": {}}
+
+
 def test_everything_invented_is_dropped(offline_model: MagicMock) -> None:
     answering_with(offline_model, INVENTED)
 
@@ -45,7 +50,11 @@ def test_an_inventing_model_still_has_the_user_asked(offline_model: MagicMock) -
     # (the offline intent model is replaced too, so intent falls back to the rules)
     result = graph.invoke({"user_id": "u", "user_request": "create event"}, config=config)
 
-    assert result["__interrupt__"][0].value["missing_fields"] == ["title", "category", "date", "location", "host_name", "contact_number"]
+    asked = result["__interrupt__"][0].value
+    assert asked["missing_fields"][:8] == ["title", "category", "date", "start_time", "end_time", "location", "host_name", "contact_number"]
+    assert asked["collected"] == {}
+    # what the model made up is at most offered for confirmation, and only if the user's words contain it
+    assert all(not question["options"] for question in asked["questions"] if question["id"] in ("title", "date"))
 
 
 def test_supported_values_are_kept_and_additions_trimmed() -> None:
@@ -56,10 +65,12 @@ def test_supported_values_are_kept_and_additions_trimmed() -> None:
     }), text)
 
     assert (kept.title, kept.category, kept.location, kept.host_name) == ("DevDay", "Conference", "Delhi", "Dev Club")
-    assert kept.date == "5 May 2031"  # the user's words, not the model's date
+    assert kept.date is None  # dates are read from the user's words by rule, never from the model
     assert kept.expected_guests is None  # 100 was never written
     assert kept.contact_number is None  # nor was that number
-    assert kept.session_count == 3 and kept.sessions == []
+    assert kept.sessions == []
+    said = read_by_rules(text)
+    assert (said.date, said.session_count, said.session_choice) == ("5 May 2031", 3, "MULTIPLE")
 
 
 def test_a_session_count_duration_or_phone_number_is_not_a_guest_count() -> None:
@@ -107,23 +118,26 @@ def test_ordinary_requests_do_not_count_as_price_talk() -> None:
     (["date"], "15 December 2031", "date", "15 December 2031"),
 ])
 def test_a_bare_reply_answers_the_question(asked: list[str], reply: str, field: str, value: object) -> None:
-    result = extract_requirements({"user_request": reply, "missing_fields": asked, "requirements": {}})
+    result = extract_requirements(replying(reply, asked))
 
     assert result["requirements"][field] == value
 
 
 @pytest.mark.parametrize("reply", ["no", "not sure", "still no details", "I don't know"])
 def test_a_non_answer_fills_nothing(reply: str) -> None:
-    result = extract_requirements({"user_request": reply, "missing_fields": ["title"], "requirements": {}})
+    result = extract_requirements(replying(reply, ["title"]))
 
     assert result["requirements"]["title"] is None
+
+
+HOW = "from 10am to 5pm, digital invitations, no RSVP, no food preference, one session, no description, 40 guests"
 
 
 def test_an_unusable_date_is_asked_again_with_the_reason() -> None:
     graph = build_conversation_graph(checkpointer=MemorySaver())
     config = {"configurable": {"thread_id": "past-date"}}
 
-    first = graph.invoke({"user_id": "u", "user_request": "Create a Meetup called Old Times in Pune on 2020-01-01, hosted by Old Club, contact 9876543210"}, config=config)
+    first = graph.invoke({"user_id": "u", "user_request": f"Create a Meetup called Old Times in Pune on 2020-01-01, hosted by Old Club, contact 9876543210, {HOW}"}, config=config)
     asked = first["__interrupt__"][0].value
     second = graph.invoke(Command(resume="1 January 2031"), config=config)
 
@@ -145,7 +159,7 @@ def test_rule_based_intent(text: str, intent: IntentCategory) -> None:
 
 
 def test_one_reply_can_give_the_host_and_the_number() -> None:
-    result = extract_requirements({"user_request": "Priya Sharma, 98765 43210", "missing_fields": ["host_name", "contact_number"], "requirements": {}})
+    result = extract_requirements(replying("Priya Sharma, 98765 43210", ["host_name", "contact_number"]))
 
     assert (result["requirements"]["host_name"], result["requirements"]["contact_number"]) == ("Priya Sharma", "9876543210")
 
@@ -154,7 +168,7 @@ def test_a_wrong_number_is_asked_again_with_the_reason() -> None:
     graph = build_conversation_graph(checkpointer=MemorySaver())
     config = {"configurable": {"thread_id": "short-number"}}
 
-    first = graph.invoke({"user_id": "u", "user_request": "Create a Meetup called Soil Talk in Pune on 2031-01-01, hosted by Soil Trust, contact 12345"}, config=config)
+    first = graph.invoke({"user_id": "u", "user_request": f"Create a Meetup called Soil Talk in Pune on 2031-01-01, hosted by Soil Trust, contact 12345, {HOW}"}, config=config)
     asked = first["__interrupt__"][0].value
     second = graph.invoke(Command(resume="9876543210"), config=config)
 

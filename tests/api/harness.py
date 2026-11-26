@@ -13,7 +13,16 @@ from app.services.thread_service import ThreadService
 from tests.fake_backend import FakeBackend
 from tests.persistence.fakes import FakeCollection
 
-COMPLETE = "Create a Conference called Soil Summit in Pune on 2031-03-02 for 80 guests, hosted by Soil Trust, contact 9876543210"
+WHO_AND_WHERE = "Create a Conference called Soil Summit in Pune on 2031-03-02 for 80 guests, hosted by Soil Trust, contact 9876543210"
+HOW = "from 10am to 5pm, digital invitations, one session, no description, no food preference"
+# every detail the assistant would otherwise ask for
+COMPLETE = f"{WHO_AND_WHERE}, {HOW}, no RSVP"
+# answers for whatever a shorter request leaves open
+ANSWERS = {
+    "title": "Soil Summit", "date": "2031-03-02", "start_time": "10:00", "end_time": "17:00", "location": "Pune",
+    "host_name": "Soil Trust", "contact_number": "9876543210", "invitation_type": "DIGITAL", "rsvp": "no", "food": "no",
+    "session_choice": "SINGLE", "expected_guests": "SKIP", "description": "NONE",
+}
 
 
 class Harness:
@@ -32,6 +41,19 @@ class Harness:
     def send(self, message: str, token: str = "organizer-token", thread: str | None = None, **body: str):
         path = f"/api/agent/threads/{thread}/messages" if thread else "/api/agent/threads"
         return self.client.post(path, json={"message": message, **body}, headers={"Authorization": f"Bearer {token}"})
+
+    def answer(self, thread: str, token: str = "organizer-token", message: str | None = None, **answers: str):
+        body = {"answers": answers, **({"message": message} if message else {})}
+        return self.client.post(f"/api/agent/threads/{thread}/messages", json=body, headers={"Authorization": f"Bearer {token}"})
+
+    def finish(self, body: dict, token: str = "organizer-token") -> dict:
+        """Answer the questions still open (from ANSWERS) until the assistant stops asking or asks something else."""
+        for _ in range(10):
+            asked = [q["id"] for q in body.get("questions", [])]
+            if body["status"] != "needs_input" or not asked or any(name not in ANSWERS for name in asked):
+                return body
+            body = self.answer(body["thread_id"], token, **{name: ANSWERS[name] for name in asked}).json()
+        return body
 
     def read(self, thread: str, token: str = "organizer-token"):
         return self.client.get(f"/api/agent/threads/{thread}", headers={"Authorization": f"Bearer {token}"})

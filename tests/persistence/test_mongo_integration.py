@@ -49,11 +49,22 @@ def service_for(database: Database) -> AgentService:
 def test_a_clarification_resumes_after_a_restart(database: Database) -> None:
     first = service_for(database).invoke({"thread_id": "t", "user_id": "u", "user_request": "Host an AI Summit in Goa"})
     second = service_for(database).invoke({"thread_id": "t", "user_id": "u", "user_request": "28 November 2031, a Summit for 300 guests, hosted by Goa Tech, contact 9876543210"})
+    # the questions asked before the restart are answered by their ids after it
+    answers = {"start_time": "10:00", "end_time": "17:00", "invitation_type": "PRINT", "session_choice": "SINGLE"}
+    asked = [question["id"] for question in second["__interrupt__"][0].value["questions"]]
+    third = service_for(database).invoke({"thread_id": "t", "user_id": "u"}, answers={name: answers[name] for name in asked})
+    fourth = third
+    if fourth["status"] == "needs_input":
+        asked = [question["id"] for question in fourth["__interrupt__"][0].value["questions"]]
+        answers["description"] = "NONE"
+        fourth = service_for(database).invoke({"thread_id": "t", "user_id": "u"}, answers={name: answers[name] for name in asked})
 
     assert first["__interrupt__"]
-    assert second["status"] == "plan_ready"
-    assert second["event_plan"]["billing"]["expected_guests"] == 300
-    assert [r["status"] for r in database["agent_runs"].find().sort("created_at", 1)] == ["waiting", "completed"]
+    assert not {"date", "location", "host_name", "contact_number", "expected_guests"} & set(second["__interrupt__"][0].value["missing_fields"])
+    assert fourth["status"] == "plan_ready"
+    assert fourth["event_plan"]["billing"]["expected_guests"] == 300
+    statuses = [r["status"] for r in database["agent_runs"].find().sort("created_at", 1)]
+    assert statuses[-1] == "completed" and set(statuses[:-1]) == {"waiting"}
 
 
 def test_the_thread_lock_holds_in_the_database(database: Database) -> None:

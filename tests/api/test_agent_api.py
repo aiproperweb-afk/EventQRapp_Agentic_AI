@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from tests.api.harness import COMPLETE, Harness
+from tests.api.harness import COMPLETE, HOW, WHO_AND_WHERE, Harness
 from tests.fake_backend import CHARITY, CORPORATE, ORGANIZER_ID, OTHER_ID, SOCIAL
 
 
@@ -46,25 +46,30 @@ def test_a_complete_request_gives_a_plan_with_platform_ids_and_price(api: Harnes
     assert plan["organizer"] == {"organizer_id": ORGANIZER_ID, "name": None}
     assert (plan["billing"]["gst_percent"], plan["billing"]["gst_source"], plan["billing"]["rate_source"]) == ("12", "backend", "platform_rate")
     assert plan["billing"]["total"] == "268.80"
-    assert not any("could not be read" in a for a in plan["assumptions"])
-    assert not any("not yet matched" in a for a in plan["assumptions"])
+    assert not any("could not be read" in a for a in plan["notes"])
+    assert not any("not yet matched" in a for a in plan["notes"])
+
+
+def values(body: dict, name: str) -> list[str]:
+    return [o["value"] for q in body["questions"] if q["id"] == name for o in q["options"]]
 
 
 def test_the_category_and_its_kind_are_asked_from_the_list(api: Harness) -> None:
-    first = api.send("Create a Hackathon called Code Night in Pune on 2031-03-02, hosted by Soil Trust, contact 9876543210").json()
+    first = api.send(f"Create a Hackathon called Code Night in Pune on 2031-03-02, hosted by Soil Trust, contact 9876543210, {HOW}, no RSVP, 10 guests").json()
     thread = first["thread_id"]
-    second = api.send("Social", thread=thread).json()
-    third = api.send("Meetup", thread=thread).json()
+    second = api.answer(thread, category="Social").json()
+    third = api.answer(thread, subcategory="Meetup").json()
 
     assert first["status"] == "needs_input" and first["missing_fields"] == ["category"]
-    assert "I could not match 'Hackathon'. Choose one of: Corporate, Social, Charity." in first["questions"]["category"]
-    assert second["missing_fields"] == ["subcategory"] and "Wedding, Meetup" in second["reply"]
+    assert "I could not match 'Hackathon'." in first["questions"][0]["text"]
+    assert values(first, "category") == ["Corporate", "Social", "Charity"]
+    assert second["missing_fields"] == ["subcategory"] and values(second, "subcategory") == ["Wedding", "Meetup"]
     assert third["status"] == "plan_ready"
     assert (third["plan"]["category"]["category_id"], third["plan"]["category"]["subcategory"]) == (SOCIAL, "Meetup")
 
 
 def test_a_category_without_kinds_needs_no_second_question(api: Harness) -> None:
-    first = api.send("Create an event called Food Drive in Pune on 2031-03-02, hosted by Soil Trust, contact 9876543210").json()
+    first = api.send(f"Create an event called Food Drive in Pune on 2031-03-02, hosted by Soil Trust, contact 9876543210, {HOW}, no RSVP, 10 guests").json()
     second = api.send("Charity", thread=first["thread_id"]).json()
 
     assert first["missing_fields"] == ["category"]
@@ -77,16 +82,27 @@ def test_without_the_category_list_the_plan_says_it_is_unmatched(api: Harness) -
     plan = api.send(COMPLETE).json()["plan"]
 
     assert plan["category"]["status"] == "unresolved" and plan["category"]["category_id"] is None
-    assert any("not yet matched" in a for a in plan["assumptions"])
+    assert any("not yet matched" in a for a in plan["notes"])
 
 
 def test_rsvp_switched_off_by_the_administrator_is_not_offered(api: Harness) -> None:
     api.backend.features = {"allowEventRSVP": False, "askFoodPreference": True}
 
-    plan = api.send(COMPLETE + ", with RSVP").json()["plan"]
+    body = api.send(f"{WHO_AND_WHERE}, {HOW}, with RSVP").json()
 
-    assert plan["rsvp"] == {"enabled": False, "last_date": None}
-    assert any("switched off by the administrator" in a for a in plan["assumptions"])
+    assert body["status"] == "plan_ready"
+    assert body["plan"]["rsvp"] == {"enabled": False, "last_date": None}
+    assert body["plan"]["provenance"]["rsvp"] == "platform"
+    assert any("switched off by the administrator" in a for a in body["plan"]["notes"])
+
+
+def test_what_the_administrator_switched_off_is_never_asked(api: Harness) -> None:
+    api.backend.features = {"allowEventRSVP": False, "askFoodPreference": False}
+
+    body = api.send(f"{WHO_AND_WHERE}, from 10am to 5pm, digital invitations, one session, no description").json()
+
+    assert body["status"] == "plan_ready"
+    assert not body["plan"]["food_preference"]["enabled"]
 
 
 def test_an_organizer_cannot_create_for_someone_else(api: Harness) -> None:
@@ -101,13 +117,18 @@ def test_an_administrator_is_asked_whose_event_it_is_first(api: Harness) -> None
     first = api.send("Create a Conference called Soil Summit", "admin-token").json()
     thread = first["thread_id"]
     second = api.send("Bimal", "admin-token", thread).json()
+    confirmed = api.answer(thread, "admin-token", organizer=OTHER_ID).json()
     third = api.send("2 March 2031 in Pune, hosted by Soil Trust, contact 9876543210, 80 guests", "admin-token", thread).json()
+    done = api.finish(third, "admin-token")
 
-    assert first["missing_fields"][0] == "organizer"
-    assert "organizer" not in second["missing_fields"]
-    assert third["status"] == "plan_ready"
-    assert third["plan"]["organizer"] == {"organizer_id": OTHER_ID, "name": "Bimal Other"}
-    assert (third["plan"]["billing"]["rate_per_invitee"], third["plan"]["billing"]["rate_source"]) == ("2", "organizer_rate")
+    assert first["missing_fields"] == ["organizer"]
+    # part of a name is offered for confirmation, not taken
+    assert second["missing_fields"] == ["organizer"] and values(second, "organizer") == [OTHER_ID]
+    assert "organizer" not in confirmed["missing_fields"]
+    assert not {"date", "location", "host_name", "contact_number", "expected_guests"} & set(third["missing_fields"])
+    assert done["status"] == "plan_ready", done
+    assert done["plan"]["organizer"] == {"organizer_id": OTHER_ID, "name": "Bimal Other"}
+    assert (done["plan"]["billing"]["rate_per_invitee"], done["plan"]["billing"]["rate_source"]) == ("2", "organizer_rate")
 
 
 def test_the_screen_can_pass_the_chosen_organizer(api: Harness) -> None:
@@ -138,6 +159,7 @@ def test_a_thread_can_be_reopened_with_its_history(api: Harness) -> None:
     view = api.read(first["thread_id"]).json()
 
     assert (view["status"], view["missing_fields"], view["questions"]) == ("needs_input", first["missing_fields"], first["questions"])
+    assert view["collected"] == first["collected"]
     assert [m["role"] for m in view["history"]] == ["user", "assistant"]
 
 
@@ -179,6 +201,7 @@ def test_other_requests_get_a_plain_answer(api: Harness) -> None:
 def test_the_token_is_not_stored_anywhere(api: Harness) -> None:
     first = api.send("Host an AI Summit in Goa").json()
     api.send("2 March 2031, hosted by Soil Trust, contact 9876543210", thread=first["thread_id"])
+    api.answer(first["thread_id"], start_time="10:00")
 
     stored = json.dumps([api.threads.documents, api.messages.documents, api.runs.documents, api.locks.documents], default=str)
     checkpoints = str(dict(api.checkpoints.storage)) + str(dict(api.checkpoints.writes)) + str(dict(api.checkpoints.blobs))
@@ -191,37 +214,38 @@ def test_the_agent_only_reads_from_the_backend(api: Harness) -> None:
     assert api.backend.calls and all(call.startswith("GET ") for call in api.backend.calls)
 
 
+CODE_NIGHT = f"Create a Hackathon called Code Night in Pune on 2031-03-02, hosted by Soil Trust, contact 9876543210, {HOW}, no RSVP, 10 guests"
+
+
 def test_a_found_organizer_stays_found_through_later_questions(api: Harness) -> None:
-    start = "Create a Hackathon called Code Night in Pune on 2031-03-02, hosted by Soil Trust, contact 9876543210, for organizer Asha"
-    first = api.send(start, "admin-token").json()
-    second = api.send("Social", "admin-token", first["thread_id"]).json()
-    third = api.send("Meetup", "admin-token", first["thread_id"]).json()
+    first = api.send(f"{CODE_NIGHT}, for organizer Asha Organizer", "admin-token").json()
+    second = api.answer(first["thread_id"], "admin-token", category="Social").json()
+    third = api.answer(first["thread_id"], "admin-token", subcategory="Meetup").json()
 
     assert (first["missing_fields"], second["missing_fields"]) == (["category"], ["subcategory"])
-    assert third["status"] == "plan_ready"
+    assert third["status"] == "plan_ready", third
     assert third["plan"]["organizer"] == {"organizer_id": ORGANIZER_ID, "name": "Soil Trust"}
 
 
 def test_the_administrator_can_change_the_organizer_while_answering(api: Harness) -> None:
-    start = "Create a Hackathon called Code Night in Pune on 2031-03-02, hosted by Soil Trust, contact 9876543210, for organizer Asha"
-    first = api.send(start, "admin-token").json()
-    done = api.send("Charity, for organizer Bimal", "admin-token", first["thread_id"]).json()
+    first = api.send(f"{CODE_NIGHT}, for organizer Asha Organizer", "admin-token").json()
+    done = api.answer(first["thread_id"], "admin-token", message="for organizer Bimal Other", category="Charity").json()
 
     assert done["plan"]["organizer"] == {"organizer_id": OTHER_ID, "name": "Bimal Other"}
 
 
 def test_an_option_written_with_its_parent_settles_an_ambiguous_kind(api: Harness) -> None:
     api.backend.categories = [*api.backend.categories, {"_id": "660000000000000000000007", "name": "Family", "isActive": True, "subcategories": [{"_id": "661000000000000000000007", "name": "Wedding", "isActive": True}]}]
-    first = api.send("Create a Wedding called Asha and Ravi in Pune on 2031-03-02, hosted by Rao Family, contact 9876543210").json()
-    done = api.send("Family > Wedding", thread=first["thread_id"]).json()
+    first = api.send(f"Create a Wedding called Asha and Ravi in Pune on 2031-03-02, hosted by Rao Family, contact 9876543210, {HOW}, no RSVP, 10 guests").json()
+    done = api.answer(first["thread_id"], category="Family > Wedding").json()
 
-    assert "Social > Wedding, Family > Wedding" in first["reply"]
-    assert done["status"] == "plan_ready"
+    assert values(first, "category") == ["Social > Wedding", "Family > Wedding"]
+    assert done["status"] == "plan_ready", done
     assert done["plan"]["category"]["name"] == "Family"
 
 
 def test_a_turn_that_fails_halfway_loses_nothing(api: Harness) -> None:
-    first = api.send("Create a Conference called Soil Summit in Pune on 2031-03-02").json()
+    first = api.send(f"Create a Conference called Soil Summit in Pune on 2031-03-02, {HOW}, no RSVP, 10 guests").json()
     api.backend.failures["/api/v1/categories"] = 401  # the sign-in expires after it was checked
     failed = api.send("hosted by Soil Trust", thread=first["thread_id"])
     del api.backend.failures["/api/v1/categories"]
@@ -230,3 +254,66 @@ def test_a_turn_that_fails_halfway_loses_nothing(api: Harness) -> None:
     assert failed.status_code == 401
     assert again["status"] == "plan_ready", again
     assert (again["plan"]["title"], again["plan"]["host"]["name"]) == ("Soil Summit", "Soil Trust")
+
+
+# ---------------------------------------------------------------- questions and answers
+def test_questions_come_with_options_from_the_signed_in_account(api: Harness) -> None:
+    api.backend.phones["organizer-token"] = "+91 98765 43210"
+    body = api.send(f"Create a Conference called Soil Summit in Pune on 2031-03-02, {HOW}, no RSVP, 10 guests").json()
+
+    asked = {q["id"]: q for q in body["questions"]}
+    assert body["missing_fields"] == ["host_name", "contact_number"]
+    assert [o["value"] for o in asked["host_name"]["options"]] == ["Soil Trust", "Asha Organizer"]
+    assert [o["value"] for o in asked["contact_number"]["options"]] == ["9876543210"]
+    assert asked["host_name"]["allow_custom"] and asked["host_name"]["header"] == "Host"
+    assert body["collected"]["Event name"] == "Soil Summit" and "Host" not in body["collected"]
+
+    done = api.answer(body["thread_id"], host_name="Soil Trust", contact_number="9876543210").json()
+    assert done["status"] == "plan_ready"
+    assert api.read(body["thread_id"]).json()["history"][-2]["content"] == "Host: Soil Trust\nContact: 9876543210 (my number)"
+
+
+def test_an_administrator_is_not_offered_anyones_phone_number(api: Harness) -> None:
+    api.backend.phones["organizer-token"] = "9000000001"
+    body = api.send(f"Create a Conference called Soil Summit in Pune on 2031-03-02, {HOW}, no RSVP, 10 guests", "admin-token", organizer_id=ORGANIZER_ID).json()
+
+    asked = {q["id"]: q for q in body["questions"]}
+    assert [o["value"] for o in asked["host_name"]["options"]] == ["Soil Trust"]
+    assert asked["contact_number"]["options"] == []
+
+
+def test_a_whole_event_can_be_made_by_answering(api: Harness) -> None:
+    api.backend.features = {"allowEventRSVP": True, "askFoodPreference": True}
+    first = api.send("create an event").json()
+    assert first["status"] == "needs_input" and len(first["questions"]) == 4
+
+    body = api.answer(first["thread_id"], title="Soil Summit", category="Charity", date="2031-03-02", start_time="10:00").json()
+    done = api.finish(body)
+
+    assert done["status"] == "plan_ready", done
+    assert done["plan"]["sessions"][0]["title"] == "Entry Session"
+
+
+def test_answers_that_were_not_asked_are_refused_and_change_nothing(api: Harness) -> None:
+    first = api.send("create an event").json()
+
+    reply = api.answer(first["thread_id"], host_name="Soil Trust")
+
+    assert reply.status_code == 422 and "host_name" in reply.json()["detail"]
+    assert len(api.messages.documents) == 2
+    assert api.answer(first["thread_id"], title="Soil Summit").status_code == 200
+
+
+def test_answers_need_a_waiting_conversation(api: Harness) -> None:
+    done = api.send(COMPLETE).json()
+
+    assert api.answer(done["thread_id"], title="Other").status_code == 409
+
+
+@pytest.mark.parametrize("body", [
+    {"answers": {"title": "Soil Day"}}, {"message": "hi", "answers": {"title": "Soil Day"}}, {"answers": {}},
+    {"answers": {"Bad Id": "x"}}, {"answers": {"title": ""}}, {"answers": {"title": "x" * 2001}},
+    {"answers": {f"field_{'a' * n}": "x" for n in range(1, 12)}},
+])
+def test_a_conversation_starts_with_a_valid_message(api: Harness, body: dict) -> None:
+    assert api.client.post("/api/agent/threads", json=body, headers={"Authorization": "Bearer organizer-token"}).status_code == 422
