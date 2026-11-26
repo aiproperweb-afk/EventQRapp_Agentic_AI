@@ -1,9 +1,10 @@
 """Event requirement and intent data schemas for Phase 4 Conversation Subgraph."""
 
-from enum import Enum
 import re
-from typing import Any
-from pydantic import BaseModel, Field, field_validator, model_validator
+from enum import Enum
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 
 class IntentCategory(str, Enum):
@@ -48,60 +49,32 @@ class SessionRequirement(BaseModel):
     )
 
 
-class TicketTierRequirement(BaseModel):
-    """Specification for an event ticket tier."""
-
-    name: str = Field(description="Tier name, e.g. Early Bird, General, VIP")
-    price: float = Field(default=0.0, ge=0.0, description="Ticket price")
-    currency: str = Field(default="INR", description="Currency code (e.g. INR, USD)")
-    capacity: int | None = Field(
-        default=None, gt=0, description="Maximum seats allocated for this tier"
-    )
-
-
-REQUIRED_EVENT_FIELDS = ("title", "category", "date", "location", "capacity")
+# what Add Event needs before an event can be created
+REQUIRED_EVENT_FIELDS = ("title", "category", "date", "location", "host_name", "contact_number")
+_TEXT_FIELDS = ("title", "category", "date", "time", "location", "host_name", "contact_number", "description")
 
 
 class EventRequirements(BaseModel):
     """Structured event requirements extracted from conversation turns.
 
-    Represents core requirements needed for event creation:
-    - title / name
-    - type / category
-    - date
-    - city / location
-    - capacity
-    - sessions
-    - ticket tiers
+    The details the LGPSM Add Event form uses. There is no ticket price and no capacity: invitations are billed per guest at a
+    rate only the administrator sets.
     """
 
-    title: str | None = Field(
-        default=None, description="Title or name of the event"
-    )
-    category: str | None = Field(
-        default=None,
-        description="Event category or type, e.g. Conference, Workshop, Concert, Meetup",
-    )
-    date: str | None = Field(
-        default=None, description="Date, dates, or schedule of the event"
-    )
-    location: str | None = Field(
-        default=None, description="City, venue, or geographic location"
-    )
-    capacity: int | None = Field(
-        default=None,
-        gt=0,
-        description="Total attendee capacity or expected audience size",
-    )
-    sessions: list[SessionRequirement] = Field(
-        default_factory=list, description="List of sessions planned for the event"
-    )
-    ticket_tiers: list[TicketTierRequirement] = Field(
-        default_factory=list, description="List of ticket tiers planned for the event"
-    )
-    description: str | None = Field(
-        default=None, description="General event description or theme"
-    )
+    title: str | None = Field(default=None, description="Title or name of the event")
+    category: str | None = Field(default=None, description="Event category or type, e.g. Conference, Workshop, Concert, Meetup")
+    date: str | None = Field(default=None, description="Date, dates, or schedule of the event")
+    time: str | None = Field(default=None, description="Start and end time of the event, as the user wrote it")
+    location: str | None = Field(default=None, description="City, venue, or geographic location")
+    host_name: str | None = Field(default=None, description="The host named on the invitations")
+    contact_number: str | None = Field(default=None, description="The host's phone number for guests")
+    expected_guests: int | None = Field(default=None, gt=0, description="How many guests are expected (used only to estimate the cost)")
+    session_count: int | None = Field(default=None, gt=0, le=100, description="How many sessions the user asked for")
+    sessions: list[SessionRequirement] = Field(default_factory=list, description="Sessions the user named")
+    invitation_type: Literal["DIGITAL", "PRINT", "BOTH"] | None = Field(default=None, description="Digital invitations, printed cards, or both")
+    rsvp: bool | None = Field(default=None, description="Whether guests are asked to accept or decline")
+    description: str | None = Field(default=None, description="General event description or theme")
+    ticket_price_mentioned: bool = Field(default=False, description="The user talked about ticket prices (which cannot be set)")
 
     @model_validator(mode="before")
     @classmethod
@@ -128,18 +101,22 @@ class EventRequirements(BaseModel):
         elif "venue" in normalized and not normalized.get("location"):
             normalized["location"] = normalized.pop("venue")
 
-        # Normalize capacity if passed as a string like "500 people" or "100"
-        cap = normalized.get("capacity")
-        if isinstance(cap, str):
-            match = re.search(r"\d+", cap)
-            if match:
-                normalized["capacity"] = int(match.group())
-            else:
-                normalized["capacity"] = None
+        # Alias: capacity / guests -> expected_guests
+        for alias in ("capacity", "guests"):
+            if alias in normalized:
+                value = normalized.pop(alias)
+                normalized.setdefault("expected_guests", value)
+        # Normalize a guest count passed as a string like "500 people" or "100"
+        guests = normalized.get("expected_guests")
+        if isinstance(guests, str):
+            match = re.search(r"\d+", guests.replace(",", ""))
+            normalized["expected_guests"] = int(match.group()) if match else None
+        if isinstance(normalized.get("contact_number"), int):
+            normalized["contact_number"] = str(normalized["contact_number"])
 
         return normalized
 
-    @field_validator("title", "category", "date", "location", mode="before")
+    @field_validator(*_TEXT_FIELDS, mode="before")
     @classmethod
     def strip_whitespace(cls, val: Any) -> Any:
         if isinstance(val, str):
@@ -166,12 +143,12 @@ class EventRequirements(BaseModel):
         """Accumulate new requirements onto existing requirements.
 
         Non-null incoming fields overwrite existing null fields.
-        Lists of sessions and ticket tiers are combined without duplicate names.
+        Sessions are combined by name.
         """
         combined = self.model_dump()
         incoming = other.model_dump(exclude_unset=True)
 
-        for key in ("title", "category", "date", "location", "capacity", "description"):
+        for key in (*_TEXT_FIELDS, "expected_guests", "session_count", "invitation_type", "rsvp"):
             inc_val = incoming.get(key)
             if inc_val is not None:
                 combined[key] = inc_val
@@ -179,14 +156,11 @@ class EventRequirements(BaseModel):
         # Merge sessions by session name
         existing_sessions = {s["name"].lower(): s for s in combined.get("sessions", [])}
         for s in other.sessions:
-            existing_sessions[s.name.lower()] = s.model_dump()
+            known = existing_sessions.get(s.name.lower(), {})
+            existing_sessions[s.name.lower()] = {**known, **{k: v for k, v in s.model_dump().items() if v is not None}}
         combined["sessions"] = list(existing_sessions.values())
 
-        # Merge ticket tiers by tier name
-        existing_tiers = {t["name"].lower(): t for t in combined.get("ticket_tiers", [])}
-        for t in other.ticket_tiers:
-            existing_tiers[t.name.lower()] = t.model_dump()
-        combined["ticket_tiers"] = list(existing_tiers.values())
+        combined["ticket_price_mentioned"] = self.ticket_price_mentioned or other.ticket_price_mentioned
 
         return EventRequirements.model_validate(combined)
 
@@ -213,7 +187,7 @@ def get_missing_fields(requirements: EventRequirements | dict[str, Any] | None) 
     try:
         model = EventRequirements.model_validate(requirements)
         return model.get_missing_fields()
-    except Exception:
+    except ValidationError:
         # If parsing dictionary fails, identify whichever keys are missing
         missing: list[str] = []
         for field in REQUIRED_EVENT_FIELDS:

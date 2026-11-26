@@ -4,6 +4,8 @@ from typing import Any
 from uuid import uuid4
 
 from langchain_core.runnables import RunnableConfig
+from langgraph.types import Command
+from pymongo.errors import ConnectionFailure
 
 from app.graph.graph import get_agent_graph
 from app.graph.state import EventAgentState
@@ -11,6 +13,7 @@ from app.persistence.message_repository import MessageRepository
 from app.persistence.run_repository import RunRepository
 from app.persistence.thread_repository import ThreadRepository
 from app.services.thread_service import ThreadService
+from app.utils.errors import PersistenceUnavailableError
 
 
 class AgentService:
@@ -24,29 +27,62 @@ class AgentService:
         run_repository: RunRepository | None = None,
     ) -> None:
         self.graph = graph
-        self.thread_service = (
-            ThreadService(ThreadRepository())
-            if thread_service is None
-            else thread_service
-        )
-        self.message_repository = (
-            MessageRepository()
-            if message_repository is None
-            else message_repository
-        )
-        self.run_repository = (
-            RunRepository() if run_repository is None else run_repository
-        )
+        self._thread_service = thread_service
+        self._message_repository = message_repository
+        self._run_repository = run_repository
+
+    # the repositories connect to the database, so they are made on first use, not when the module is imported
+    @property
+    def thread_service(self) -> ThreadService:
+        if self._thread_service is None:
+            self._thread_service = ThreadService(ThreadRepository())
+        return self._thread_service
+
+    @property
+    def message_repository(self) -> MessageRepository:
+        if self._message_repository is None:
+            self._message_repository = MessageRepository()
+        return self._message_repository
+
+    @property
+    def run_repository(self) -> RunRepository:
+        if self._run_repository is None:
+            self._run_repository = RunRepository()
+        return self._run_repository
 
     def invoke(
         self,
         state: EventAgentState,
         config: RunnableConfig | None = None,
     ) -> EventAgentState:
-        """Run one invocation and persist its thread, message, and run state."""
+        """Run one turn of a thread and persist its thread, message, and run state.
+
+        `user_id` must come from the caller's authentication, never from the conversation. When the thread is waiting for an answer,
+        `user_request` is that answer and the same workflow continues; otherwise it starts a new run on the thread.
+        """
+        user_id = state.get("user_id")
+        if not user_id:
+            raise ValueError("An authenticated user_id is required.")
         thread_id = state.get("thread_id") or str(uuid4())
-        user_id = state.get("user_id") or "anonymous"
         invocation_state = {**state, "thread_id": thread_id, "user_id": user_id}
+        try:
+            return self._run(thread_id, user_id, invocation_state, config)
+        except ConnectionFailure as exc:
+            raise PersistenceUnavailableError(
+                "The agent database cannot be reached. Check AGENT_MONGO_URI and that MongoDB is running."
+            ) from exc
+
+    @staticmethod
+    def _paused_state(graph: Any, config: dict[str, Any]) -> dict[str, Any]:
+        """What the paused subgraph knows so far (until it finishes, the root state does not hold it)."""
+        for task in graph.get_state(config, subgraphs=True).tasks:
+            values = getattr(task.state, "values", None)
+            if values:
+                return dict(values)
+        return {}
+
+    def _run(self, thread_id: str, user_id: str, invocation_state: dict[str, Any], config: RunnableConfig | None) -> EventAgentState:
+        # refuses a thread that belongs to someone else before anything is read or written
         self.thread_service.get_or_create(
             thread_id,
             user_id,
@@ -59,28 +95,44 @@ class AgentService:
         try:
             self.run_repository.create(thread_id, run_id)
             run_created = True
-            content = invocation_state.get("user_request")
-            if content:
-                self.message_repository.create(thread_id, content, "user")
 
             invocation_config = dict(config or {})
             configurable = dict(invocation_config.get("configurable", {}))
             configurable["thread_id"] = thread_id
             invocation_config["configurable"] = configurable
             graph = self.graph if self.graph is not None else get_agent_graph()
-            result = graph.invoke(invocation_state, config=invocation_config)
+            snapshot = graph.get_state(invocation_config)
+            waiting = any(task.interrupts for task in snapshot.tasks)
+            earlier = len(snapshot.values.get("node_trace") or [])
 
+            content = invocation_state.get("user_request")
+            if waiting and not content:
+                raise ValueError("This thread is waiting for an answer: send it as user_request.")
+            if content:
+                self.message_repository.create(thread_id, content, "user")
+
+            payload: Any = Command(resume=content) if waiting else invocation_state
+            result = graph.invoke(payload, config=invocation_config)
+
+            interrupts = result.get("__interrupt__")
+            if interrupts:
+                result = {**result, **self._paused_state(graph, invocation_config), "status": "needs_input"}
+            for interrupt in interrupts or []:
+                value = interrupt.value if isinstance(interrupt.value, dict) else {}
+                if value.get("question"):
+                    self.message_repository.create(thread_id, value["question"], "assistant", {"type": value.get("type")})
+            # while paused, the checkpoint (not the returned value) holds everything the subgraph has done so far
             self.run_repository.update(
                 run_id,
-                "completed",
-                node_trace=result.get("node_trace", []),
+                "waiting" if interrupts else "completed",
+                node_trace=(result.get("node_trace") or [])[earlier:],
                 usage=result.get("usage", {}),
             )
             self.thread_service.repository.touch(thread_id)
             return result
         except Exception as exc:
             if run_created:
-                self.run_repository.update(run_id, "failed", error=str(exc))
+                self.run_repository.update(run_id, "failed", error=f"{type(exc).__name__}: {str(exc)[:500]}")
             raise
         finally:
             self.run_repository.release_thread_lock(thread_id, run_id)

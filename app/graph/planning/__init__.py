@@ -1,1 +1,1 @@
-"""Planning graph area; implementation is deferred."""
+"""Planning graph area."""

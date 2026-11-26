@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -6,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.checkpoint.mongodb import MongoDBSaver
+from pymongo import MongoClient
 
 from app.graph.graph import build_agent_graph
 from app.persistence.approval_repository import ApprovalRepository
@@ -18,6 +20,7 @@ from app.persistence.run_repository import (
 from app.persistence.thread_repository import ThreadRepository
 from app.services.agent_service import AgentService
 from app.services.thread_service import ThreadService
+from app.utils.errors import PersistenceUnavailableError
 from tests.persistence.fakes import FakeCollection
 
 
@@ -93,10 +96,10 @@ def test_agent_service_passes_thread_id_to_checkpointed_graph() -> None:
     )
 
     assert result["thread_id"] == "service-thread"
-    assert checkpoint.values["user_request"] == "Create a conference"
-    assert checkpoint.values["node_trace"] == ["initial"]
+    assert result["__interrupt__"]
+    assert checkpoint.next == ("conversation",)  # waiting for the missing details
     assert messages.list_for_thread("service-thread")[0]["role"] == "user"
-    assert runs.collection.find({})[0]["status"] == "completed"
+    assert runs.collection.find({})[0]["status"] == "waiting"
 
 
 def test_thread_creation_and_retrieval() -> None:
@@ -190,3 +193,31 @@ def test_only_one_concurrent_run_can_hold_a_thread_lock() -> None:
     )
     repository.release_thread_lock("thread-1", owner)
     repository.acquire_thread_lock("thread-1", "run-3")
+
+
+def test_an_abandoned_lock_can_be_taken_over_after_it_expires() -> None:
+    locks = FakeCollection()
+    runs = RunRepository(FakeCollection(), locks, lock_ttl_seconds=60)
+    runs.acquire_thread_lock("t", "crashed-run")
+    with pytest.raises(ThreadRunConflictError):
+        runs.acquire_thread_lock("t", "next-run")
+
+    locks.documents["t"]["expires_at"] = datetime.now(UTC) - timedelta(seconds=1)
+    runs.acquire_thread_lock("t", "next-run")
+
+    assert locks.documents["t"]["active_run_id"] == "next-run"
+    runs.release_thread_lock("t", "crashed-run")  # the old run can no longer release it
+    assert locks.documents["t"]["active_run_id"] == "next-run"
+
+
+def test_an_unreachable_database_is_reported_clearly() -> None:
+    client = MongoClient("mongodb://127.0.0.1:1", serverSelectionTimeoutMS=200)
+    database = client["nothing"]
+    service = AgentService(
+        graph=build_agent_graph(checkpointer=MemorySaver()),
+        thread_service=ThreadService(ThreadRepository(database["threads"])),
+    )
+
+    with pytest.raises(PersistenceUnavailableError, match="AGENT_MONGO_URI"):
+        service.invoke({"thread_id": "t", "user_id": "u", "user_request": "Hello"})
+    client.close()

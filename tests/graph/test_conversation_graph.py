@@ -1,6 +1,7 @@
 """Tests for Phase 4 Conversation Subgraph."""
 
 from unittest.mock import MagicMock, patch
+
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
@@ -13,7 +14,7 @@ from app.graph.conversation.nodes import (
     load_thread,
 )
 from app.graph.state import EventAgentState
-from app.schemas.requirements import EventRequirements, IntentCategory, IntentOutput
+from app.schemas.requirements import IntentCategory, IntentOutput
 
 
 # -------------------------------------------------------------------------
@@ -135,7 +136,7 @@ def test_complete_request_extraction_and_planning_transition() -> None:
     config = {"configurable": {"thread_id": "t-complete-1"}}
 
     complete_prompt = (
-        "Create a Conference called PyCon India on 2026-12-15 in Hyderabad for 1200 attendees"
+        "Create a Conference called PyCon India on 2031-12-15 in Hyderabad for 1200 attendees, hosted by Python India, contact 9876543210"
     )
 
     result = graph.invoke(
@@ -146,9 +147,10 @@ def test_complete_request_extraction_and_planning_transition() -> None:
     req = result.get("requirements", {})
     assert req.get("title") == "PyCon India"
     assert req.get("category") == "Conference"
-    assert req.get("date") == "2026-12-15"
+    assert req.get("date") == "2031-12-15"
     assert req.get("location") == "Hyderabad"
-    assert req.get("capacity") == 1200
+    assert req.get("expected_guests") == 1200
+    assert req.get("contact_number") == "9876543210"
     assert result.get("missing_fields") == []
     assert result.get("status") == "ready_for_planning"
 
@@ -170,7 +172,7 @@ def test_incomplete_request_interrupts_at_ask_user() -> None:
     graph = build_conversation_graph(checkpointer=MemorySaver())
     config = {"configurable": {"thread_id": "t-incomplete-1"}}
 
-    # Only title and location provided; missing category, date, capacity
+    # Only title and location provided; the date, host and number are missing
     incomplete_prompt = "Plan a developer meetup in Pune"
 
     result = graph.invoke(
@@ -186,7 +188,7 @@ def test_incomplete_request_interrupts_at_ask_user() -> None:
 
     assert interrupt_payload["type"] == "missing_information"
     assert "date" in interrupt_payload["missing_fields"]
-    assert "capacity" in interrupt_payload["missing_fields"]
+    assert "contact_number" in interrupt_payload["missing_fields"]
 
     # Inspect saved checkpoint state
     state_snapshot = graph.get_state(config)
@@ -214,8 +216,8 @@ def test_resume_with_same_thread_and_accumulates_requirements() -> None:
     assert req1.get("location") == "Goa"
     assert req1.get("date") is None
 
-    # Turn 2: User resumes on the same thread providing missing date, category, and capacity
-    turn2_input = "It is a Summit on November 28 2026 with 300 seats"
+    # Turn 2: User resumes on the same thread providing the missing details
+    turn2_input = "It is a Summit on November 28 2031 with 300 seats, hosted by Goa Tech, contact 9876543210"
     turn2_res = graph.invoke(
         Command(resume=turn2_input),
         config=config,
@@ -226,8 +228,8 @@ def test_resume_with_same_thread_and_accumulates_requirements() -> None:
     assert final_req["title"] == "AI Summit"
     assert final_req["location"] == "Goa"
     assert final_req["category"] == "Summit"
-    assert final_req["capacity"] == 300
-    assert "November 28 2026" in final_req["date"]
+    assert final_req["expected_guests"] == 300
+    assert "November 28 2031" in final_req["date"]
     assert turn2_res["missing_fields"] == []
     assert turn2_res["status"] == "ready_for_planning"
     assert "planning_placeholder" in turn2_res["node_trace"]
@@ -263,7 +265,7 @@ def test_invalid_structured_output_handling_and_repair() -> None:
     req = result["requirements"]
     assert req.get("location") == "Kolkata"
     assert req.get("category") == "Workshop"
-    assert req.get("capacity") == 50
+    assert req.get("expected_guests") == 50
     assert req.get("date") == "2026-11-15"
 
 

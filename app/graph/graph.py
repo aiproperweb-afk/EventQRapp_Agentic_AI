@@ -1,24 +1,49 @@
-"""Root event-agent graph assembly."""
+"""Root event-agent graph assembly: conversation, then planning once the requirements are complete."""
 
+from collections.abc import Callable
 from functools import lru_cache
+from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
+from app.graph.conversation.graph import build_conversation_graph
+from app.graph.planning.graph import build_planning_graph
 from app.graph.state import EventAgentState
 from app.persistence.checkpointer import build_checkpointer
+from app.persistence.database import get_mongo_database
+from app.persistence.indexes import ensure_indexes
+
+# state keys whose reducer appends: a subgraph hands back only what it added, or the parent would repeat the earlier entries
+_APPENDED = ("node_trace", "errors")
 
 
-def initialize(state: EventAgentState) -> dict[str, object]:
-    """Initial placeholder node for the event-agent workflow."""
-    return {"node_trace": ["initial"]}
+def _as_node(subgraph: Any) -> Callable[[EventAgentState], dict[str, Any]]:
+    """Run a compiled subgraph as one node of the root graph (its interrupts and checkpoints pass through the parent)."""
+
+    def run(state: EventAgentState) -> dict[str, Any]:
+        result = dict(subgraph.invoke(state))
+        result.pop("__interrupt__", None)
+        for key in _APPENDED:
+            if key in result:
+                result[key] = result[key][len(state.get(key) or []) :]
+        result.pop("worker_results", None)
+        return result
+
+    return run
+
+
+def _after_conversation(state: EventAgentState) -> str:
+    return "planning" if state.get("status") == "ready_for_planning" else END
 
 
 def build_agent_graph(checkpointer=None):
     """Build and compile the root graph with persistent checkpoint state."""
     graph = StateGraph(EventAgentState)
-    graph.add_node("initial", initialize)
-    graph.add_edge(START, "initial")
-    graph.add_edge("initial", END)
+    graph.add_node("conversation", _as_node(build_conversation_graph()))
+    graph.add_node("planning", _as_node(build_planning_graph()))
+    graph.add_edge(START, "conversation")
+    graph.add_conditional_edges("conversation", _after_conversation, ["planning", END])
+    graph.add_edge("planning", END)
     return graph.compile(
         checkpointer=(
             build_checkpointer() if checkpointer is None else checkpointer
@@ -29,7 +54,10 @@ def build_agent_graph(checkpointer=None):
 @lru_cache(maxsize=1)
 def get_agent_graph():
     """Build the persistent application graph on first use."""
-    return build_agent_graph(checkpointer=build_checkpointer())
+    checkpointer = build_checkpointer()
+    ensure_indexes(get_mongo_database())
+    return build_agent_graph(checkpointer=checkpointer)
+
 
 if __name__ == "__main__":
     graph = build_agent_graph(checkpointer=build_checkpointer())

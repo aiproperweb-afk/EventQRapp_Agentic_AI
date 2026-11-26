@@ -18,17 +18,27 @@ def merge_worker_results(
     current: dict[str, Any] | None,
     update: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """Merge worker outputs by key when parallel branches complete."""
-    return {**(current or {}), **(update or {})}
+    """Merge worker outputs by key when parallel branches complete.
+
+    Two different results for the same key are a conflict and are never silently overwritten. An update of None starts over.
+    """
+    if update is None:
+        return {}
+    merged = dict(current or {})
+    for key, value in update.items():
+        if key in merged and merged[key] != value:
+            raise ValueError(f"Conflicting worker results for {key!r}")
+        merged[key] = value
+    return merged
 
 
 class EventAgentState(TypedDict, total=False):
     """Extensible shared state for event creation and later workflow phases.
 
     Fields are optional at invocation time so callers can provide only the
-    context available at the start of a run. Messages and parallel worker
-    outputs/errors have reducers so parallel graph branches can contribute
-    updates without overwriting one another.
+    context available at the start of a run. Messages, the node trace, errors
+    and worker outputs have reducers: a node returns only what it adds, and
+    parallel graph branches never overwrite one another.
     """
 
     thread_id: str
@@ -38,14 +48,16 @@ class EventAgentState(TypedDict, total=False):
     intent: str
     requirements: dict[str, Any]
     missing_fields: list[str]
-    event_plan: dict[str, Any]
+    clarifications: dict[str, str]
+    event_plan: dict[str, Any] | None
+    planning_error: dict[str, Any] | None
     worker_results: Annotated[dict[str, Any], merge_worker_results]
     validation: dict[str, Any]
     evaluation: dict[str, Any]
     approval: dict[str, Any]
     event_id: str | None
     execution: dict[str, Any]
-    node_trace: list[str]
+    node_trace: Annotated[list[str], operator.add]
     errors: Annotated[list[str], operator.add]
     iteration: int
     status: str

@@ -1,4 +1,5 @@
 
+from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
@@ -44,6 +45,21 @@ class Settings(BaseSettings):
     # MongoDB persistence
     mongo_uri: str = "mongodb://localhost:27017"
     mongo_database_name: str = "lgpsm_agent"
+    mongo_server_selection_timeout_ms: int = Field(default=5000, ge=100, le=60000)
+    # how long a run may hold its thread before another may take over (a crashed process must not block a thread for ever);
+    # it has to be longer than the slowest run, which with a local model is several model calls
+    thread_lock_ttl_seconds: int = Field(default=900, ge=30, le=86400)
+
+    # Planning defaults, always shown to the user as suggestions
+    default_time_zone: str = "Asia/Kolkata"
+    default_start_time: str = Field(default="10:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    default_end_time: str = Field(default="17:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    default_session_name: str = Field(default="Entry Session", min_length=1, max_length=100)
+
+    # The platform's price per invitation and GST until the agent reads the organizer's own figures from the backend.
+    # The administrator sets them in LGPSM; they are never taken from the user or the model.
+    default_rate_per_invitee: Decimal = Field(default=Decimal(3), ge=0, le=20)
+    default_gst_percent: Decimal = Field(default=Decimal(18), ge=0, le=50)
 
 
 @lru_cache(maxsize=1)

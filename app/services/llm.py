@@ -1,8 +1,8 @@
 
 from functools import lru_cache
 
-from langchain_ollama import ChatOllama
 from langchain_core.language_models import BaseChatModel
+from langchain_ollama import ChatOllama
 
 from app.core.config import get_settings
 

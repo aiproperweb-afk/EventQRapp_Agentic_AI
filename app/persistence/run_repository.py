@@ -1,12 +1,13 @@
 """MongoDB repository for agent runs and per-thread execution locks."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import uuid4
 
 from pymongo.collection import Collection
 from pymongo.errors import DuplicateKeyError
 
+from app.core.config import get_settings
 from app.persistence.database import get_mongo_database
 from app.schemas.persistence import AgentRun
 
@@ -22,7 +23,9 @@ class RunRepository:
         self,
         collection: Collection | None = None,
         locks_collection: Collection | None = None,
+        lock_ttl_seconds: int | None = None,
     ) -> None:
+        self.lock_ttl = timedelta(seconds=lock_ttl_seconds or get_settings().thread_lock_ttl_seconds)
         database = (
             get_mongo_database()
             if collection is None or locks_collection is None
@@ -62,7 +65,7 @@ class RunRepository:
     def update(
         self,
         run_id: str,
-        status: Literal["running", "completed", "failed"],
+        status: Literal["running", "waiting", "completed", "failed"],
         *,
         node_trace: list[str] | None = None,
         usage: dict[str, Any] | None = None,
@@ -75,7 +78,7 @@ class RunRepository:
             fields["node_trace"] = node_trace
         if usage is not None:
             fields["usage"] = usage
-        if status in {"completed", "failed"}:
+        if status in {"waiting", "completed", "failed"}:
             fields["completed_at"] = now
         update: dict[str, Any] = {"$set": fields}
         if error is not None:
@@ -89,7 +92,10 @@ class RunRepository:
         return run
 
     def acquire_thread_lock(self, thread_id: str, run_id: str) -> None:
-        """Acquire the thread's lock using one atomic MongoDB operation."""
+        """Acquire the thread's lock using one atomic MongoDB operation.
+
+        The lock is a lease: one left behind by a process that died can be taken over once it has expired.
+        """
         now = datetime.now(UTC)
         try:
             result = self.locks_collection.update_one(
@@ -99,12 +105,14 @@ class RunRepository:
                         {"active_run_id": {"$exists": False}},
                         {"active_run_id": None},
                         {"active_run_id": run_id},
+                        {"expires_at": {"$lte": now}},
                     ],
                 },
                 {
                     "$set": {
                         "active_run_id": run_id,
                         "acquired_at": now,
+                        "expires_at": now + self.lock_ttl,
                     },
                     "$setOnInsert": {"created_at": now},
                 },

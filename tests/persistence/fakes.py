@@ -98,6 +98,9 @@ class FakeCollection:
                 if "$exists" in expected:
                     if (key in document) != expected["$exists"]:
                         return False
+                elif "$lte" in expected:
+                    if key not in document or not document[key] <= expected["$lte"]:
+                        return False
                 elif "$in" in expected:
                     if document.get(key) not in expected["$in"]:
                         return False

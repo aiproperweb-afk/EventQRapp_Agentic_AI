@@ -39,7 +39,8 @@ class AgentRun(BaseModel):
 
     run_id: str = Field(default_factory=lambda: str(uuid4()))
     thread_id: str
-    status: Literal["running", "completed", "failed"] = "running"
+    # "waiting": the run stopped to ask the user something and continues in a later run
+    status: Literal["running", "waiting", "completed", "failed"] = "running"
     node_trace: list[str] = Field(default_factory=list)
     usage: dict[str, Any] = Field(default_factory=dict)
     errors: list[str] = Field(default_factory=list)
