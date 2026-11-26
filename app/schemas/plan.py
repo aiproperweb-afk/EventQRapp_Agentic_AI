@@ -2,7 +2,7 @@
 
 Every material value says where it came from: given or chosen by the user, or set by the platform. The agent fills nothing in on its
 own. The fields and limits mirror what the LGPSM backend and Add Event accept (title 50, description 180, location 50, a host and a 10-digit contact, at least one session
-inside the event). The price per invitation is the administrator's; it is shown, never chosen.
+inside the event). The price per guest is the administrator's; it is shown, never chosen.
 """
 
 from datetime import date, datetime, time, timedelta, tzinfo

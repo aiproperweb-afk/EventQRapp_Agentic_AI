@@ -78,7 +78,7 @@ def _rates(snapshot: dict[str, Any]) -> BillingRates:
 
 
 def _billing(req: EventRequirements, rates: BillingRates, notes: list[str]) -> dict[str, Any]:
-    price = f"₹{rates.rate_per_invitee} per invitation + {rates.gst_percent}% GST"
+    price = f"₹{rates.rate_per_invitee} per guest + {rates.gst_percent}% GST"
     estimate: dict[str, Any] = {
         "rate_per_invitee": rates.rate_per_invitee, "gst_percent": rates.gst_percent,
         "rate_source": rates.rate_source, "gst_source": rates.gst_source,
@@ -86,15 +86,17 @@ def _billing(req: EventRequirements, rates: BillingRates, notes: list[str]) -> d
     if req.expected_guests:
         subtotal, gst, total = price_for(req.expected_guests, rates)
         estimate.update(expected_guests=req.expected_guests, subtotal=subtotal, gst=gst, total=total)
-        notes.append(f"Estimated cost for {req.expected_guests} invitations: ₹{total} ({price}).")
+        # the most it can come to: email invitations cost nothing
+        charged = {"PRINT": "get a printed card", "BOTH": "are invited on WhatsApp or get a printed card"}.get(req.invitation_type or "", "are invited on WhatsApp")
+        notes.append(f"Estimated cost if all {req.expected_guests} guests {charged}: ₹{total} ({price}).")
     unsure = ""
     if rates.rate_source == "assumed_default":
         unsure = " The rate shown is the platform's usual one: your own rate, set by the administrator, could not be read."
     if rates.gst_source == "assumed_default":
         unsure += " The GST shown is the usual rate and could not be confirmed."
-    notes.append(f"Creating the event is free. Each invitation sent or card downloaded is billed at {price}, paid before it goes out.{unsure}")
+    notes.append(f"Creating the event and email invitations are free. A guest invited on WhatsApp or given a printed card is billed once, at {price}, paid before it goes out.{unsure}")
     if req.ticket_price_mentioned:
-        notes.append("Ticket prices cannot be set: the administrator sets the price per invitation.")
+        notes.append("Ticket prices cannot be set: the administrator sets the price per guest.")
     return estimate
 
 

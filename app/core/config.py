@@ -57,7 +57,7 @@ class Settings(BaseSettings):
     default_time_zone: str = "Asia/Kolkata"
     default_session_name: str = Field(default="Entry Session", min_length=1, max_length=100)
 
-    # The platform's usual price per invitation and GST, used (and labelled as assumed) only when the backend cannot say.
+    # The platform's usual price per guest and GST, used (and labelled as assumed) only when the backend cannot say.
     # The administrator sets them in LGPSM; they are never taken from the user or the model.
     default_rate_per_invitee: Decimal = Field(default=Decimal(3), ge=0, le=20)
     default_gst_percent: Decimal = Field(default=Decimal(18), ge=0, le=50)

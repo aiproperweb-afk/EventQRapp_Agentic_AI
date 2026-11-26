@@ -184,10 +184,10 @@ def show_plan(plan: dict[str, Any]) -> None:
         ["Description", plan["description"] or "(none)", sources.get("description", "-")],
     ]
     rows += [["Session", f"{s['title']}: {s['start']} to {s['end']}", sources["sessions"]] for s in plan["sessions"]]
-    price = f"₹{bill['rate_per_invitee']} per invitation + {bill['gst_percent']}% GST"
+    price = f"₹{bill['rate_per_invitee']} per guest + {bill['gst_percent']}% GST"
     rows.append(["Price (set by the administrator)", price, f"rate: {bill['rate_source']}, GST: {bill['gst_source']}"])
     if bill["expected_guests"]:
-        rows.append(["Estimated cost", f"{bill['expected_guests']} invitations: ₹{bill['subtotal']} + ₹{bill['gst']} GST = ₹{bill['total']}", sources["expected_guests"]])
+        rows.append(["Estimated cost", f"{bill['expected_guests']} guests on WhatsApp or printed cards (email is free): ₹{bill['subtotal']} + ₹{bill['gst']} GST = ₹{bill['total']}", sources["expected_guests"]])
     table(["Value", "Planned", "Source"], rows)
     table(["Before you create it"], [[note] for note in plan["notes"]])
 

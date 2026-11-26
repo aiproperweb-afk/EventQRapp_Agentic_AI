@@ -85,7 +85,7 @@ Root graph (conversation, then planning); MongoDB checkpoints and agent records 
 
 **Prompt**
 
-> Implement phase 8 (`app/graph/review/`, `app/api/routes/approvals.py`, `app/schemas/approval.py`). Store an approval with the plan snapshot and version, interrupt, and show a summary: details with their sources, notes, the price per invitation plus GST and any estimate, and that the event is live once created while guests receive nothing until invitations are sent. Accept approve, edit (turn the request into a typed patch, re-plan only what changed, validate, ask again) and reject. Provide a reusable check that write tools must call. Edit requests go through the same policy screening as messages. Stop after phase 8.
+> Implement phase 8 (`app/graph/review/`, `app/api/routes/approvals.py`, `app/schemas/approval.py`). Store an approval with the plan snapshot and version, interrupt, and show a summary: details with their sources, notes, the price per guest plus GST (email invitations are free) and any estimate, and that the event is live once created while guests receive nothing until invitations are sent. Accept approve, edit (turn the request into a typed patch, re-plan only what changed, validate, ask again) and reject. Provide a reusable check that write tools must call. Edit requests go through the same policy screening as messages. Stop after phase 8.
 
 # Phase 9: Write tools
 

@@ -1,8 +1,9 @@
-"""What an invitation costs. The administrator sets it; neither the user nor the model ever can.
+"""What inviting a guest costs. The administrator sets it; neither the user nor the model ever can.
 
-Billing rules (LGPSM backend, billing.service): each guest whose invitation is sent, or whose printed card is downloaded, is billed
-once at the organizer's rate plus GST, paid before it goes out. The rate is the organizer's own when the administrator set one,
-otherwise the platform rate (₹3 until changed); GST is 18% until changed. Creating an event costs nothing.
+Billing rules (LGPSM backend, billing.service): email invitations are free. Each guest invited on WhatsApp, or whose printed card is
+downloaded, is billed once at the organizer's rate plus GST, paid by the organizer before it goes out (also when an administrator
+sends for them). The rate is the organizer's own when the administrator set one, otherwise the platform rate (₹3 until changed); GST
+is 18% until changed. Creating an event costs nothing.
 
 The figures are read from the backend (tools/custom/billing.py). When one cannot be read, the platform's default is used and the
 plan says it is assumed.

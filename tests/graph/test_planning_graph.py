@@ -83,7 +83,7 @@ def test_billing_is_the_administrators_price_per_invitation_plus_gst() -> None:
     assert (bill.subtotal, bill.gst, bill.total) == (Decimal("3600.00"), Decimal("648.00"), Decimal("4248.00"))
     assert plan.provenance["expected_guests"] == Source.USER
     assert without_count.billing.total is None
-    assert any("₹3 per invitation + 18% GST" in note and "set by the administrator, could not be read" in note for note in without_count.notes)
+    assert any("₹3 per guest + 18% GST" in note and "set by the administrator, could not be read" in note for note in without_count.notes)
 
 
 @pytest.mark.parametrize(("guests", "rate", "gst", "expected"), [

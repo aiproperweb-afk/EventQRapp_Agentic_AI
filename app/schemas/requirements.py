@@ -70,8 +70,8 @@ _MERGED = (
 class EventRequirements(BaseModel):
     """What the user has told the assistant about the event. An empty field is asked for; it is never guessed.
 
-    The details the LGPSM Add Event form uses. There is no ticket price and no capacity: invitations are billed per guest at a
-    rate only the administrator sets.
+    The details the LGPSM Add Event form uses. There is no ticket price and no capacity: WhatsApp invitations and printed cards are
+    billed per guest at a rate only the administrator sets (email invitations are free).
     """
 
     title: str | None = Field(default=None, description="Title or name of the event")

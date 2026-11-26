@@ -9,7 +9,7 @@ Version 1 was written before much of the current product. These are the correcti
 
 | Topic | Version 1 | Now |
 |---|---|---|
-| Money | Ticket tiers with prices the plan proposes | No ticket prices. The **administrator** sets one price per invitation (default ₹3) and GST (default 18%) |
+| Money | Ticket tiers with prices the plan proposes | No ticket prices. The **administrator** sets one price per guest (default ₹3) and GST (default 18%); email invitations are free |
 | Required details | Title, type, date, city, capacity | Title, type, date, location, **host name, 10-digit contact number**. No capacity |
 | Publishing | Create a draft, approve again, publish | An event is **live when it is created**. There is no draft or publish step |
 | Approvals | Two (plan, publish) | **One** (plan). Sending invitations stays a manual, paid step in the app |
@@ -29,10 +29,10 @@ Version 1 was written before much of the current product. These are the correcti
 
 ## 2.2 Price (set only by the administrator)
 
-- Each guest is billed **once**, when their invitation is sent or their printed card is downloaded.
+- **Email invitations are free.** A guest is billed **once**, when invited on WhatsApp (including Email + WhatsApp) or when their printed card is downloaded.
 - Price per guest = the organizer's own rate if the administrator set one, otherwise the platform rate. Platform default **₹3**; an organizer rate can be ₹0–20. A new platform rate applies to events created from then on.
 - **GST 18%** by default, changeable by the administrator; it applies to bills made from then on.
-- The organizer pays (Razorpay) **before** anything is sent or downloaded. An administrator sending on an organizer's behalf is not billed.
+- The organizer pays (Razorpay) **before** a WhatsApp invitation is sent or a card is downloaded. When an administrator sends for an organizer, the organizer still pays for WhatsApp (the administrator sends them a payment request); an administrator's card downloads are not billed. Nothing is charged for WhatsApp while the server cannot send it.
 - Creating an event costs nothing.
 - Bill = guests × rate, rounded to paise, plus GST rounded to paise. Example: 80 guests → ₹240.00 + ₹43.20 = ₹283.20.
 
@@ -61,7 +61,7 @@ After invitations are sent or cards are made, an event can no longer be edited. 
 
 ## 2.4 What the assistant may do, and what it refuses
 
-**It may:** hold a conversation to plan a *new* event; read the signed-in user's name and role, the category list, the event switches and that organizer's price per invitation and GST (to estimate cost); for administrators, find the organizer; later, after approval, create the event and its sessions.
+**It may:** hold a conversation to plan a *new* event; read the signed-in user's name and role, the category list, the event switches and that organizer's price per guest and GST (to estimate cost); for administrators, find the organizer; later, after approval, create the event and its sessions.
 
 **It refuses**, replying *"I am not permitted to … This protects your privacy and follows our policy, but I can tell you the steps:"* followed by the steps on the platform's own screens:
 
@@ -157,7 +157,7 @@ Tools run with the signed-in user's token, which is held only for the request. T
 
 # 7. Human approval
 
-One approval, of an exact plan version, stored with its snapshot. The summary states: *the event is live once created; guests receive nothing until you send invitations; each invitation costs the shown price plus GST*. Edits create a new version and need a new approval. The write tools check the approval themselves, not only the graph.
+One approval, of an exact plan version, stored with its snapshot. The summary states: *the event is live once created; guests receive nothing until you send invitations; email invitations are free, and each guest invited on WhatsApp or given a printed card costs the shown price plus GST*. Edits create a new version and need a new approval. The write tools check the approval themselves, not only the graph.
 
 # 8. Persistence, security and errors
 

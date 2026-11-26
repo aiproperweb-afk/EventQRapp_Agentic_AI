@@ -1,4 +1,4 @@
-"""The price per invitation and GST, as the administrator set them. Read only: nothing here can change a price.
+"""The price per guest and GST, as the administrator set them. Read only: nothing here can change a price.
 
 Administrators can read any organizer's rate. An organizer reads their own with `GET /api/v1/billing/rate`, which answers with the
 rate and GST only. A backend without it gives the labelled default. Bills, payments and invoices are never read.
