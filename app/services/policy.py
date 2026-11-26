@@ -98,7 +98,8 @@ TOPICS: tuple[Topic, ...] = (
         (
             "Open the account menu, choose Profile and press Edit Profile to change your name or account type.",
             "Organisation accounts: Settings holds the logo and the organisation details.",
-            "To change your sign-in e-mail or close an account, contact the administrator.",
+            "Sign-in e-mail: on Profile, press Edit Profile, then Change email, and enter the code sent to the new address.",
+            "To close an account, contact the administrator.",
         ),
         r"\b(?:change|update|edit|delete|remove|deactivate|close|switch)\b.{0,25}\b(?:my|the) (?:account|profile)\b",
         r"\b(?:change|update|edit|delete|remove)\b.{0,25}\bmy (?:name|e-?mail|phone|mobile|number|organi[sz]ation|logo|gst)\b",
