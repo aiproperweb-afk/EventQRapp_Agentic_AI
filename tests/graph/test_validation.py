@@ -55,7 +55,7 @@ def test_good_details_have_no_problems() -> None:
     ({"contact_number": "12345"}, "contact_number", "10 digits"),
     ({"expected_guests": MAX_EXPECTED_GUESTS + 1}, "expected_guests", "up to 1,000,000"),
     ({"food": True, "food_options": [f"Choice {n}" for n in range(51)]}, "food_options", "at most 50"),
-    ({"food": True, "food_options": ["x" * 101]}, "food_options", "at most 100"),
+    ({"food": True, "food_options": ["x" * 31]}, "food_options", "at most 30"),
     ({"start_time": "six"}, "start_time", "could not read"),
     ({"end_time": "25:00"}, "end_time", "could not read"),
     ({"date": "someday"}, "date", "as a date"),

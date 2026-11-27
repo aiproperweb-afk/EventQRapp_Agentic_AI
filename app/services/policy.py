@@ -69,7 +69,7 @@ TOPICS: tuple[Topic, ...] = (
         "invitations", "add guests, send invitations or download cards",
         (
             "Open Invitees Management (administrators: Event > Add Invitees) and choose the event.",
-            "Press Add Invitees to upload your list; Download Excel Sample shows the columns.",
+            "Press Add Invitees to upload your list. It needs Name, Email, Mobile and No of Guests (how many people the guest's QR code admits); Download Excel Sample shows the columns.",
             "Tick the guests and press Send Invitation. Email is free; for WhatsApp the bill is shown before anything is sent.",
             "For printed cards, use Download Cards.",
         ),

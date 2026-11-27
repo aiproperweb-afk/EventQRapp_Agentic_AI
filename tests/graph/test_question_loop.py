@@ -52,7 +52,7 @@ def suggests(model: MagicMock, *replies: list[str]) -> list:
     (ONE.replace("2031-03-02", "2020-03-02"), "date", "passed", "2031-03-02"),
     (ONE.replace("from 10am to 5pm", "from 5pm to 10am"), "end_time", "after the start", "20:00"),
     (f"{WHAT}, digital invitations, with RSVP by 5 March 2031, no food preference, no description, one session", "rsvp_last_date", "between today", "2031-03-01"),
-    (f"{WHAT}, digital invitations, no RSVP, food options: {'x' * 120}, no description, one session", "food_options", "at most 100", "Veg"),
+    (f"{WHAT}, digital invitations, no RSVP, food options: {'x' * 120}, no description, one session", "food_options", "at most 30", "Veg"),
     (ONE.replace("80 guests", "9000000 guests"), "expected_guests", "up to 1,000,000", "80"),
     (f"{WHAT}, {REST}. Sessions: Talk 10am-11am; Late 6pm-7pm", "sessions", "outside", "Talk 10am-11am; Late 3pm-4pm"),
 ])

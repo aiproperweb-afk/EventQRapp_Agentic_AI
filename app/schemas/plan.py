@@ -31,6 +31,8 @@ NAME_MAX_LENGTH = 100
 SESSION_DESCRIPTION_MAX_LENGTH = 500
 MAX_SESSIONS = 100
 MAX_FOOD_OPTIONS = 50
+# one food choice (the platform's limit on food preference options)
+FOOD_OPTION_MAX_LENGTH = 30
 
 
 class Source(StrEnum):
@@ -114,7 +116,9 @@ class RsvpPlan(PlanModel):
 
 class FoodPlan(PlanModel):
     enabled: bool
-    options: list[Name] = Field(default_factory=list, max_length=MAX_FOOD_OPTIONS)
+    options: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=FOOD_OPTION_MAX_LENGTH)]] = Field(
+        default_factory=list, max_length=MAX_FOOD_OPTIONS
+    )
 
     @model_validator(mode="after")
     def choices_go_with_the_question(self) -> "FoodPlan":

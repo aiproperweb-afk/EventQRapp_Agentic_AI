@@ -14,6 +14,7 @@ from typing import Any
 
 from app.schemas.plan import (
     DESCRIPTION_MAX_LENGTH,
+    FOOD_OPTION_MAX_LENGTH,
     LOCATION_MAX_LENGTH,
     MAX_FOOD_OPTIONS,
     MAX_SESSIONS,
@@ -80,8 +81,8 @@ def requirement_problems(requirements: dict[str, Any], now: datetime, rsvp_offer
         options = [str(option) for option in requirements.get("food_options") or []]
         if len(options) > MAX_FOOD_OPTIONS:
             problems["food_options"] = f"List at most {MAX_FOOD_OPTIONS} food choices."
-        elif any(len(option) > NAME_MAX_LENGTH for option in options):
-            problems["food_options"] = f"Each food choice can be at most {NAME_MAX_LENGTH} characters."
+        elif any(len(option) > FOOD_OPTION_MAX_LENGTH for option in options):
+            problems["food_options"] = f"Each food choice can be at most {FOOD_OPTION_MAX_LENGTH} characters."
 
     problems.update(_schedule_problems(requirements, now))
     if not rsvp_offered or print_only:
