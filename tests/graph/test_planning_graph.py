@@ -5,6 +5,7 @@ from decimal import Decimal
 import pytest
 
 from app.graph.planning.graph import build_planning_graph
+from app.graph.planning.nodes import MAX_CORRECTIONS, validate_plan
 from app.schemas.plan import EventPlan, Source
 from app.services.billing_rates import BillingRates, price_for
 
@@ -17,6 +18,13 @@ COMPLETE = {
 
 def plan_for(requirements: dict) -> dict:
     return build_planning_graph().invoke({"requirements": requirements})
+
+
+def handed_back(result: dict) -> list[str]:
+    """The details planning returned to the conversation; no plan was made from them."""
+    assert result["status"] == "needs_correction", result
+    assert result["event_plan"] is None and "draft_plan" not in result["node_trace"]
+    return list(result["validation"]["problems"])
 
 
 def made(requirements: dict) -> EventPlan:
@@ -43,13 +51,10 @@ def test_a_plan_holds_only_what_the_user_and_the_platform_said() -> None:
     "title", "category", "date", "start_time", "end_time", "location", "host_name", "contact_number", "invitation_type", "rsvp", "food",
     "session_choice", "description_choice",
 ])
-def test_a_detail_without_an_answer_stops_planning(name: str) -> None:
+def test_a_detail_without_an_answer_goes_back_to_be_asked(name: str) -> None:
     result = plan_for({key: value for key, value in COMPLETE.items() if key != name})
 
-    assert result["status"] == "planning_failed"
-    assert result["planning_error"]["code"] == "MISSING_REQUIREMENTS"
-    assert len(result["planning_error"]["fields"]) == 1
-    assert result["event_plan"] is None and "draft_plan" not in result["node_trace"]
+    assert len(handed_back(result)) == 1
 
 
 def test_rsvp_food_and_sessions_are_the_users_answers() -> None:
@@ -118,18 +123,33 @@ def test_several_days_and_an_end_on_the_next_day() -> None:
     ({"session_choice": "MULTIPLE", "sessions": [{"name": "Late", "start_time": "20:00", "end_time": "21:00"}]}, "sessions"),
     ({"date": "15-17 December 2031", "session_choice": "MULTIPLE", "sessions": [{"name": "Talk", "start_time": "10:00", "end_time": "11:00"}]}, "sessions"),
 ])
-def test_unusable_values_are_refused_with_their_fields(change: dict, field: str) -> None:
+def test_unusable_values_go_back_with_their_fields(change: dict, field: str) -> None:
     result = plan_for({**COMPLETE, **change})
 
-    assert result["planning_error"]["code"] == "INVALID_REQUIREMENTS"
-    assert result["planning_error"]["fields"] == [field]
-    assert result["event_plan"] is None
+    assert handed_back(result) == [field]
+    assert result["validation"]["problems"][field].endswith(".")
 
 
-def test_a_plan_that_breaks_the_platform_rules_is_not_passed_on() -> None:
-    twice = [{"name": name, "start_time": "10:00", "end_time": "11:00"} for name in ("Keynote", "keynote")]
+def test_planning_gives_up_after_handing_the_details_back_a_few_times() -> None:
+    missing = build_planning_graph().invoke({"requirements": {**COMPLETE, "title": None}, "corrections": MAX_CORRECTIONS})
+    unusable = build_planning_graph().invoke({"requirements": {**COMPLETE, "contact_number": "12"}, "corrections": MAX_CORRECTIONS})
 
-    result = plan_for({**COMPLETE, "session_choice": "MULTIPLE", "sessions": twice})
+    assert missing["status"] == unusable["status"] == "planning_failed"
+    assert (missing["planning_error"]["code"], missing["planning_error"]["fields"]) == ("MISSING_REQUIREMENTS", ["title"])
+    assert (unusable["planning_error"]["code"], unusable["planning_error"]["fields"]) == ("INVALID_REQUIREMENTS", ["contact_number"])
+
+
+def test_data_that_is_not_requirements_at_all_fails() -> None:
+    result = plan_for({**COMPLETE, "invitation_type": "PIGEON"})
+
+    assert result["planning_error"]["code"] == "INVALID_REQUIREMENTS" and result["event_plan"] is None
+
+
+def test_the_schema_is_a_last_check_on_the_draft() -> None:
+    draft = plan_for(COMPLETE)["event_plan"]
+    twice = [{**draft["sessions"][0]}, {**draft["sessions"][0]}]
+
+    result = validate_plan({"event_plan": {**draft, "sessions": twice}})
 
     assert result["planning_error"]["code"] == "INVALID_PLAN"
     assert any("own name" in detail for detail in result["planning_error"]["details"])

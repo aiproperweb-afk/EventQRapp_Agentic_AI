@@ -53,7 +53,7 @@ class SessionRequirement(BaseModel):
 # every detail the assistant needs an answer for, in the order it asks. Nothing here is filled in on the user's behalf.
 QUESTION_ORDER = (
     "organizer", "title", "category", "subcategory", "date", "start_time", "end_time", "location", "host_name", "contact_number",
-    "invitation_type", "rsvp", "rsvp_last_date", "food", "food_options", "session_choice", "sessions", "expected_guests",
+    "invitation_type", "rsvp", "rsvp_last_date", "food", "food_options", "session_choice", "sessions", "sessions_confirm", "session_order", "expected_guests",
     "description", "description_confirm",
 )
 _ALWAYS_ASKED = ("title", "category", "date", "start_time", "end_time", "location", "host_name", "contact_number", "invitation_type")
@@ -94,6 +94,11 @@ class EventRequirements(BaseModel):
     session_choice: Literal["SINGLE", "MULTIPLE"] | None = Field(default=None, description="One session for the whole event, or several")
     session_count: int | None = Field(default=None, gt=0, le=100, description="How many sessions the user asked for")
     sessions: list[SessionRequirement] = Field(default_factory=list, description="Sessions the user named")
+    # session names asked for as a suggestion, waiting for the user's yes or no (their times are worked out by rule)
+    sessions_suggestion: Literal["ASKED", "FAILED", "DECLINED"] | None = None
+    suggested_session_names: list[str] = Field(default_factory=list)
+    # the user kept a session list whose first (entry) session is not the earliest
+    session_order_confirmed: bool = False
     description: str | None = Field(default=None, description="General event description or theme")
     description_choice: Literal["TEXT", "NONE", "SUGGEST"] | None = Field(default=None, description="Own text, none, or a suggestion asked for")
     description_suggestion: str | None = Field(default=None, description="The suggestion waiting for the user's yes or no")
@@ -192,6 +197,8 @@ class EventRequirements(BaseModel):
             known = existing_sessions.get(s.name.lower(), {})
             existing_sessions[s.name.lower()] = {**known, **{k: v for k, v in s.model_dump().items() if v is not None}}
         combined["sessions"] = list(existing_sessions.values())
+        if other.sessions:  # a changed list has its order looked at again
+            combined["session_order_confirmed"] = False
 
         for flag in ("ticket_price_mentioned", "expected_guests_skipped"):
             combined[flag] = getattr(self, flag) or getattr(other, flag)
@@ -226,7 +233,8 @@ class EventRequirements(BaseModel):
             or any(not (s.start_time and s.end_time) for s in self.sessions)
             or (self.session_count and self.session_count != len(self.sessions))
         ):
-            missing.append("sessions")
+            offered = self.sessions_suggestion == "ASKED" and not self.sessions and len(self.suggested_session_names) == self.session_count
+            missing.append("sessions_confirm" if offered else "sessions")
         if self.expected_guests is None and not self.expected_guests_skipped:
             missing.append("expected_guests")
         if self.description_choice is None or (self.description_choice == "TEXT" and not self.description):

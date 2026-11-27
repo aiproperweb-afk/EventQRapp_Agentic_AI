@@ -10,6 +10,7 @@ import re
 from datetime import date
 from typing import Any
 
+from app.schemas.plan import MAX_SESSIONS
 from app.schemas.requirements import EventRequirements, SessionRequirement
 from app.utils.dates import (
     clock_label,
@@ -150,7 +151,7 @@ def _rsvp_in(text: str) -> bool | None:
 def split_options(text: str) -> list[str]:
     """A written list ("veg, non-veg and jain") as separate choices."""
     parts = [part.strip(" .'\"") for part in re.split(r"\s*(?:,|;|/|\band\b|\bor\b)\s*", text or "", flags=re.IGNORECASE)]
-    return list(dict.fromkeys(part for part in parts if part))[:50]
+    return list(dict.fromkeys(part for part in parts if part))
 
 
 def _food_in(text: str) -> tuple[bool | None, list[str]]:
@@ -190,9 +191,11 @@ def parse_sessions(text: str) -> tuple[list[SessionRequirement], str | None]:
             return [], f"In '{part}', say am or pm for each time."
         if not name or times.start is None or times.end is None:
             return [], f"I need a name, a start time and an end time for each session: '{part}' is incomplete."
-        sessions.append(SessionRequirement(name=name[:100], date=day, start_time=f"{times.start:%H:%M}", end_time=f"{times.end:%H:%M}"))
+        sessions.append(SessionRequirement(name=name, date=day, start_time=f"{times.start:%H:%M}", end_time=f"{times.end:%H:%M}"))
     if not sessions:
         return [], "List each session with its time."
+    if len(sessions) > MAX_SESSIONS:
+        return [], f"List at most {MAX_SESSIONS} sessions."
     if len({s.name.casefold() for s in sessions}) != len(sessions):
         return [], "Each session needs its own name."
     return sessions, None
@@ -203,7 +206,7 @@ _ABOUT_THE_EVENT = re.compile(r"\b(?:event|it|actually|starts?|ends?|runs?|chang
 
 def read_session_reply(text: str, asked: list[str], found: EventRequirements) -> EventRequirements:
     """A typed list of sessions, given while it is asked for: its times are the sessions', never the event's."""
-    if "sessions" not in asked:
+    if not {"sessions", "sessions_confirm"} & set(asked):
         return found
     sessions, problem = parse_sessions(text)
     if problem or any(_ABOUT_THE_EVENT.search(s.name) for s in sessions):

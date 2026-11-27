@@ -22,6 +22,7 @@ NOTEBOOKS = (
     ("phase4_conversation.ipynb", "Phase 4: conversation subgraph"),
     ("phase5_planning.ipynb", "Phase 5: planning subgraph"),
     ("phase6_connect.ipynb", "Phase 6: sign-in, platform reads and restrictions"),
+    ("phase7_validation.ipynb", "Phase 7: validation and suggested sessions"),
 )
 
 

@@ -1,6 +1,6 @@
 ---
 title: "Event Creation Agent: Architecture"
-subtitle: "Version 2.1 · 26 November 2026 · replaces version 1.0"
+subtitle: "Version 2.2 · 27 November 2026 · replaces version 1.0"
 ---
 
 # 1. What changed since version 1
@@ -42,7 +42,7 @@ The agent may **show** the price and an estimate. It never accepts a price from 
 
 | Field | Rule | Agent behaviour |
 |---|---|---|
-| Title | Required, 3–50 characters (a card design may allow fewer) | Ask |
+| Title | Required, 3–50 characters (a chosen card design may allow fewer; the agent chooses none) | Ask |
 | Category (and subcategory where it has them) | Required; managed by the administrator | Ask for the type; match it to the catalogue |
 | Location | Required for a physical event, up to 50 characters | Ask |
 | Host name | Required, up to 100 characters | Ask |
@@ -53,7 +53,7 @@ The agent may **show** the price and an estimate. It never accepts a price from 
 | Card | Standard card, or the organizer's own uploaded design (Digital only) | Not chosen by the agent; the plan says to pick it in the app |
 | RSVP | With a last date, not after the event ends; not for Print only; the administrator can switch the feature off | Ask, then ask the last date; not asked when it does not apply |
 | Food preference | Optional, with at least one choice; not for Print only; can be switched off by the administrator | Ask, then ask the choices; not asked when it does not apply |
-| Sessions | At least one, inside the event; the first is the primary session | Ask one or several; for several, ask names and times |
+| Sessions | At least one, inside the event; the first one created is the primary (entry) session | Ask one or several; for several, ask names and times, or suggest names when a number was given. Confirm the order when the first listed is not the earliest |
 | Expected guests | Not an event field | Optional question, only for the cost estimate; may be skipped |
 | Entry rules (who may be admitted) | Add Event has defaults | Not asked; the plan says the defaults apply |
 
@@ -81,7 +81,7 @@ How this is enforced, in order:
 1. **Redaction.** Card numbers, passwords, codes, PINs, Aadhaar, PAN, bank and UPI details, tokens and keys are removed from a message before it is stored, checkpointed or shown to the model, and the user is told.
 2. **Rules before the model.** Every message and every answer is screened. A refused part is cut from the message; a refused answer is not read and the question is repeated. A typed name or description that merely mentions such a word stays a name.
 3. **No tool, no action.** The backend client has a fixed list of allowed reads (section 6) and refuses any other call before sending it.
-4. **Fixed replies.** All text shown to the user is written by code. The model only reads requirements and, when asked, suggests an event description, which is checked and must be accepted.
+4. **Fixed replies.** All text shown to the user is written by code. The model only reads requirements and, when asked, suggests an event description or session names, which are checked and must be accepted.
 
 The rules read English. A request they miss still cannot be carried out (points 3 and 4); the user then gets the general answer that states the limits. Mentioning a ticket price while describing an event is noted in the plan.
 
@@ -92,14 +92,15 @@ The rules read English. A request they miss still cannot be carried out (points 
 3. **Choose or type.** Each question has an id, a short header, the text, a kind (choice, text, date, time, number, phone), options and whether typing is allowed. Options come from the platform (categories, organizers), the signed-in account (host names, own number) or fixed choices.
 4. **Unclear is asked, not decided.** A date without a year, "next Friday", 03/04/2027, a time that could be morning or evening, a part of a category or organizer name, a likely event name, and anything only the model read are offered as options to confirm. An end before the start needs the user to say it is the next day.
 5. **Answers are checked by rule**, without the model. One that cannot be used is asked again with the reason. A typed reply that could answer several open questions is not guessed.
-6. **The model never supplies a value.** A suggested description is written only on request and enters the plan only when accepted.
-7. **An end.** Four rounds in a row that add nothing, or thirty rounds, stop the conversation.
+6. **The model never supplies a value.** A suggested description or suggested session names are written only on request and enter the plan only when accepted.
+7. **Suggested sessions.** Offered ("Suggest them") when the user asked for 1 to 12 sessions and named none. The model proposes names only; code shares the event out evenly (over its days, at least 15 minutes each, never across midnight). Names with numbers, people, prices or links, repeated names or the wrong count are not offered. The user uses them, lists their own, or declines.
+8. **An end.** Four rounds in a row that add nothing, or thirty rounds, stop the conversation.
 
 # 3. Architecture
 
 | Layer | Responsibility | Must not |
 |---|---|---|
-| Model (Ollama today) | Read the user's words, write a description when asked | Supply a value; decide facts, prices, identity or permissions; call APIs or databases |
+| Model (Ollama today) | Read the user's words; write a description or session names when asked | Supply a value; decide facts, prices, identity or permissions; call APIs or databases |
 | Graph (LangGraph) | Order of steps, interrupts, retries | Hold secrets; invent data |
 | Rules (Python) | Grounding, dates, validation, billing display | Be overridden by the model |
 | Tools | Typed calls to the backend as the signed-in user | Bypass the backend; retry blindly |
@@ -113,17 +114,38 @@ Principles: the user's words and choices are the only source of event details, a
 ![Target workflow](target-workflow.png){width=3.1in}
 
 1. **Conversation.** Load the thread, screen the message and answers against the restrictions (section 2.4), detect the intent, take the answers and read the message, match the category (and an administrator's organizer) to the platform, write a description if one was asked for, ask for what is missing (section 2.5). Other requests never start event creation.
-2. **Planning.** Read the platform's switches and the organizer's price, build the plan with code from the answers, validate.
+2. **Planning.** Read the platform's switches and the organizer's price, check every rule (section 4.1), build the plan with code from the answers. Anything the user can put right goes back to step 1 as a question, at most three times in one run.
 3. **Review.** Show the plan with sources, notes and the price. Approve, edit (re-plan the affected part) or reject.
 4. **Execution.** Create the event once, create its sessions, read both back and compare, report the link and the next steps (add guests, send).
 
-Built today: conversation and planning, signed in against the backend and served over HTTP (playbook phases 1–6, with the question flow). Further validation, approval and execution follow the playbook.
+Built today: conversation, validation and planning, signed in against the backend and served over HTTP (playbook phases 1–7). Approval and execution follow the playbook.
+
+## 4.1 Validation
+
+Code only (`app/graph/planning/validation.py`). The conversation asks again with the reason; planning checks once more on the final details. Checked against the real backend by `tests/contract`.
+
+| Detail | Rule |
+|---|---|
+| Title | 3–50 characters (the minimum is Add Event's) |
+| Location, description | Up to 50 and 180 characters |
+| Host name, session name | Up to 100, counted as the database counts them (an emoji takes two) |
+| Contact number | 10 digits |
+| Date and times | Readable; not in the past; end after start |
+| RSVP | Last date between today and the end of the event |
+| Food preference | 1–50 choices, each up to 100 characters |
+| Sessions | 1–100; distinct names; description up to 500; inside the event; end after start; a date for each on events of several days |
+| Session order | First listed starts first, or the user keeps their order |
+| Type and kind | Still active in the platform's list |
+| Organizer (administrators) | Still an active organizer |
+| Expected guests | Up to 1,000,000 (the agent's limit; used only for the estimate) |
+
+Two cases are not checked. A card design's shorter title limit: no card is chosen, and the standard card has none. The type, when the category list cannot be read: the plan says it is not matched, and the write step must refuse it.
 
 # 5. State, plan and status
 
 API: `POST /api/agent/threads` (a message), `POST /api/agent/threads/{id}/messages` (a message, `answers` by question id, or both), `GET /api/agent/threads/{id}`, each with the user's LGPSM bearer token. A reply that needs input carries the questions with their options and what has been collected.
 
-State: thread and user ids, messages, requirements, missing fields with reasons, pending questions, readings waiting to be confirmed, plan, planning error, errors, node trace, question rounds, status; later approval, event id and execution steps.
+State: thread and user ids, messages, requirements, missing fields with reasons, pending questions, readings waiting to be confirmed, what planning handed back and how often, plan, planning error, errors, node trace, question rounds, status; later approval, event id and execution steps. A turn that stops after the questions but before a plan (an expired sign-in, a restart) keeps the details, and the next message continues it.
 
 **EventPlan (version 3):** title, description, category (resolved or unresolved), location, host (name, number), schedule with time zone, invitation type, RSVP, food preference, sessions, billing (rate, GST, source of the rate, expected guests, estimate), a source for every value (the user or the platform; nothing is "suggested"), and notes to read before creating.
 
@@ -131,7 +153,7 @@ State: thread and user ids, messages, requirements, missing fields with reasons,
 |---|---|
 | `needs_input` | Waiting for an answer |
 | `plan_ready` | A valid plan is ready (approval follows in phase 8) |
-| `planning_failed` | Structured error: code, message, fields, details |
+| `planning_failed` | Structured error (code, message, fields, details): a problem remained after three returns to the questions, or the data was not usable at all |
 | `general_query_handled`, `update_event_deferred`, `manage_sessions_deferred` | Not event creation |
 | `max_iterations_reached` | The questions stopped getting anywhere (section 2.5) |
 | `not_permitted` | The whole request was refused; the reply holds the reason and steps |

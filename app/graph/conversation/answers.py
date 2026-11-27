@@ -8,6 +8,7 @@ from datetime import date
 from typing import Any
 
 from app.graph.conversation.grounding import candidate, parse_sessions, split_options
+from app.graph.planning.validation import in_time_order, suggested_sessions
 from app.utils.dates import clock_label, date_choices, find_date_phrase, read_times
 from app.utils.phone import normalise_phone
 
@@ -18,12 +19,21 @@ _NO = re.compile(r"^(?:n|no|nope|not needed|no need)(?:\s+thank(?:s| you))?\b", 
 _NOT_AN_ANSWER = re.compile(r"^(?:none|nothing|skip|later|not sure|unsure|no idea|i\s+(?:do\s*n[o']t|dont)\s+know|don'?t\s+know|\?+)[.!]?$", re.IGNORECASE)
 _OPTION_TIME = re.compile(r"^(?P<next>next:)?(?P<clock>(?:[01]\d|2[0-3]):[0-5]\d)$")
 _NEXT_DAY = re.compile(r"\b(?:the\s+)?next\s+day\b|\bfollowing\s+day\b", re.IGNORECASE)
+_SUGGEST = re.compile(r"^(?:please )?suggest(?: them| some| the sessions| sessions| session names| names)?(?: for me)?$")
+_USE = ("use", "use this", "use these", "use it", "use them")
+_LIST_THEM = ("none", "no", "i will list them", "i'll list them", "list them")
 _OBJECT_ID = re.compile(r"^[0-9a-fA-F]{24}$")
 _WHOLE_TIME = re.compile(
     r"^(?:at\s+)?(?:\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?|noon)(?:\s*(?:-|–|to|until|till)\s*(?:\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?|noon))?"
     r"(?:\s+(?:the\s+)?(?:next|following)\s+day)?\.?$",
     re.IGNORECASE,
 )
+
+
+# what a session list leaves behind when it is replaced
+_NO_SESSIONS: dict[str, Any] = {
+    "sessions": [], "session_count": None, "sessions_suggestion": None, "suggested_session_names": [], "session_order_confirmed": False,
+}
 
 
 def _plain(text: str) -> str:
@@ -53,10 +63,13 @@ def is_whole_answer(name: str, text: str) -> bool:
         return bool(re.fullmatch(r"(?:about |around )?[\d,]+(?: guests| people)?|skip|not sure", answer, re.IGNORECASE))
     if name == "contact_number":
         return bool(re.fullmatch(r"\+?[\d\s-]+", answer))
-    if name in ("invitation_type", "rsvp", "food", "session_choice"):
+    if name in ("invitation_type", "rsvp", "food", "session_choice", "session_order"):
         return len(answer.split()) <= 4 and read_answer(name, answer, {}, date.today())[1] is None
     if name == "sessions":
-        return parse_sessions(answer)[1] is None
+        return bool(_SUGGEST.match(_plain(answer))) or parse_sessions(answer)[1] is None
+    if name == "sessions_confirm":
+        plain = _plain(answer)
+        return plain in _USE or plain in _LIST_THEM or bool(_YES.fullmatch(plain)) or parse_sessions(answer)[1] is None
     # free text: the only question asked is what it answers
     return name in ("food_options", "description", "description_confirm") and not _NOT_AN_ANSWER.match(answer)
 
@@ -119,7 +132,7 @@ def _date(name: str, value: str, current: dict[str, Any], today: date) -> Update
 
 def read_answer(name: str, value: str, current: dict[str, Any], today: date) -> Update:
     """(what the answer to `name` sets in the requirements, why it has to be asked again)."""
-    value = " ".join((value or "").split()) if name != "sessions" else (value or "").strip()
+    value = " ".join((value or "").split()) if name not in ("sessions", "sessions_confirm") else (value or "").strip()
     plain = _plain(value)
     if not value:
         return _again("I need an answer for this.")
@@ -169,16 +182,36 @@ def read_answer(name: str, value: str, current: dict[str, Any], today: date) -> 
         if re.search(r"\b(?:several|multiple|many|more than one)\b", plain) or plain == "multiple":
             return {"session_choice": "MULTIPLE"}, None
         if re.search(r"\b(?:one|single)\b", plain):
-            return {"session_choice": "SINGLE", "sessions": [], "session_count": None}, None
+            return {"session_choice": "SINGLE", **_NO_SESSIONS}, None
         sessions, problem = parse_sessions(value)
         if problem:
             return _again("Choose one session or several.")
         return _sessions(sessions), None
     if name == "sessions":
         if re.search(r"^(?:only )?(?:one|single)(?: session)?$", plain):
-            return {"session_choice": "SINGLE", "sessions": [], "session_count": None}, None
+            return {"session_choice": "SINGLE", **_NO_SESSIONS}, None
+        if _SUGGEST.match(plain):
+            if not current.get("session_count"):
+                return _again('Say how many sessions you want, for example "3 sessions", or list them with their times.')
+            return {"session_choice": "MULTIPLE", "sessions": [], "sessions_suggestion": "ASKED", "suggested_session_names": []}, None
         sessions, problem = parse_sessions(value)
         return _again(problem) if problem else (_sessions(sessions), None)
+    if name == "sessions_confirm":
+        if plain in _USE or _YES.fullmatch(plain):
+            accepted = suggested_sessions(current, today)
+            if accepted is None:
+                return _again("Those suggestions no longer fit the event. List the sessions with their times.")
+            return {**_NO_SESSIONS, "session_choice": "MULTIPLE", "sessions": accepted, "session_count": len(accepted)}, None
+        if plain in _LIST_THEM:
+            return {"sessions_suggestion": "DECLINED", "suggested_session_names": []}, None
+        sessions, problem = parse_sessions(value)
+        return _again(problem) if problem else (_sessions(sessions), None)
+    if name == "session_order":
+        if re.search(r"\b(?:time|earliest)\b", plain):
+            return {"sessions": in_time_order(current, today), "session_order_confirmed": False}, None
+        if re.search(r"\b(?:listed|keep|as is)\b", plain):
+            return {"session_order_confirmed": True}, None
+        return _again("Choose to order the sessions by start time, or to keep them as listed.")
     if name == "expected_guests":
         if plain == "skip" or _NOT_AN_ANSWER.match(plain) or _NO.match(plain):
             return {"expected_guests_skipped": True, "expected_guests": None}, None
@@ -201,4 +234,4 @@ def read_answer(name: str, value: str, current: dict[str, Any], today: date) -> 
 
 def _sessions(sessions: list) -> dict[str, Any]:
     # the list the user gave in answer to the question is the whole list
-    return {"session_choice": "MULTIPLE", "sessions": [s.model_dump() for s in sessions], "session_count": len(sessions)}
+    return {**_NO_SESSIONS, "session_choice": "MULTIPLE", "sessions": [s.model_dump() for s in sessions], "session_count": len(sessions)}

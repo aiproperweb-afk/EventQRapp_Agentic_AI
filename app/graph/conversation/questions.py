@@ -4,7 +4,13 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from app.core.config import get_settings
-from app.schemas.plan import requirement_problems
+from app.graph.planning.validation import (
+    in_time_order,
+    requirement_problems,
+    session_slots,
+    suggested_sessions,
+)
+from app.schemas.plan import read_clock
 from app.schemas.questions import Option, Question
 from app.schemas.requirements import QUESTION_ORDER, EventRequirements
 from app.services.platform import Platform
@@ -14,7 +20,8 @@ from app.utils.phone import is_valid_phone, normalise_phone
 # a short set that can be answered at once
 MAX_QUESTIONS_PER_ROUND = 4
 # these make sense only once the details they depend on are known
-_WAITS_FOR = {"rsvp_last_date": ("date",), "sessions": ("date", "start_time", "end_time")}
+_WHEN = ("date", "start_time", "end_time")
+_WAITS_FOR = {"rsvp_last_date": ("date",), "sessions": _WHEN, "sessions_confirm": _WHEN, "session_order": _WHEN}
 _INVITATIONS = {"DIGITAL": "Digital (e-mail and WhatsApp)", "PRINT": "Printed cards", "BOTH": "Both digital and printed"}
 YES_NO = (("yes", "Yes"), ("no", "No"))
 
@@ -25,7 +32,7 @@ def pending_details(requirements: dict[str, Any], platform: Platform, platform_p
     """(every detail still to be asked, in order; the reasons why a given value cannot be used)."""
     req = EventRequirements.model_validate(requirements or {})
     features = platform.features()
-    problems = requirement_problems(requirements or {}, now, features.rsvp)
+    problems = requirement_problems(requirements or {}, now, features.rsvp, features.food_preference)
     missing = {*req.get_missing_fields(features.rsvp, features.food_preference), *platform_problems, *problems}
     # an administrator's event belongs to an organizer: that is settled first, on its own
     if "organizer" in missing:
@@ -62,8 +69,7 @@ def _definition(name: str, req: EventRequirements, platform: Platform, today: da
     if name == "start_time":
         return "Start time", "What time does it start?", "time", _clock_options(time(10), time(14), time(18))
     if name == "end_time":
-        if req.start_time:
-            begins = time.fromisoformat(req.start_time)
+        if begins := read_clock(req.start_time):
             later = [time(begins.hour + hours, begins.minute) for hours in (2, 4, 8) if begins.hour + hours < 24]
         else:
             later = [time(17), time(21)]
@@ -102,11 +108,32 @@ def _definition(name: str, req: EventRequirements, platform: Platform, today: da
     if name == "sessions":
         window = ""
         if req.start_time and req.end_time:
-            window = f" The event runs from {clock_label(time.fromisoformat(req.start_time))} to {clock_label(time.fromisoformat(req.end_time))}."
+            window = f" The event runs from {_clock_text(req.start_time)} to {_clock_text(req.end_time)}."
         days = resolve_dates(req.date or "", today)
         several = " Put each session's date in front of its time." if days and days.end > days.start else ""
         count = f" You asked for {req.session_count}." if req.session_count else ""
-        return "Session list", f"List each session with its times, separated by ';', for example: Keynote 10am-11am; Workshop 11am-1pm.{window}{several}{count}", "text", []
+        # offered when the user asked for a number of sessions and named none, and there is room for them
+        can_suggest = (
+            not req.sessions and req.sessions_suggestion is None and bool(req.title and req.category)
+            and session_slots(req.model_dump(), today) is not None
+        )
+        options = [("SUGGEST", "Suggest them")] if can_suggest else []
+        return "Session list", f"List each session with its times, separated by ';', for example: Keynote 10am-11am; Workshop 11am-1pm.{window}{several}{count}", "text", options
+    if name == "sessions_confirm":
+        offered = suggested_sessions(req.model_dump(), today) or []
+        listed = "; ".join(
+            f"{s['name']}, {date_label(date.fromisoformat(s['date'])) + ' ' if s['date'] else ''}{_clock_text(s['start_time'])}-{_clock_text(s['end_time'])}"
+            for s in offered
+        )
+        text = f"Suggested sessions: {listed}. Use them, or type your own list."
+        return "Use these?", text, "choice", [("USE", "Use these"), ("NONE", "I will list them")]
+    if name == "session_order":
+        first = req.sessions[0].name if req.sessions else ""
+        ordered = in_time_order(req.model_dump(), today)
+        earliest = ordered[0]["name"] if ordered else ""
+        return "Session order", "In which order should the sessions be created?", "choice", [
+            ("TIME", f"By start time ('{earliest}' first)"), ("LISTED", f"As listed ('{first}' first)"),
+        ]
     if name == "expected_guests":
         return "Guests", "About how many guests do you expect? It is used only to estimate the cost.", "number", [("SKIP", "Skip")]
     if name == "description":
@@ -139,14 +166,15 @@ def build_questions(missing: list[str], requirements: dict[str, Any], platform: 
         questions.append(Question(
             id=name, header=header, type=kind, text=" ".join(filter(None, (reason, text))),
             options=[Option(value=value, label=unique[value]) for value in dict.fromkeys(v for v, _ in options)],
-            allow_custom=name not in ("invitation_type", "rsvp", "food", "session_choice"),
+            allow_custom=name not in ("invitation_type", "rsvp", "food", "session_choice", "session_order"),
             required=name != "expected_guests",
         ))
     return questions
 
 
 def _clock_text(value: str) -> str:
-    return clock_label(time.fromisoformat(value))
+    read = read_clock(value)
+    return clock_label(read) if read else value
 
 
 def summary(requirements: dict[str, Any], unusable: tuple[str, ...] | list[str] = (), today: date | None = None) -> dict[str, str]:

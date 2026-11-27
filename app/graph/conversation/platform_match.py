@@ -24,6 +24,8 @@ def _category(req: EventRequirements, platform: Platform, text: str, problems: P
     if not category_text and not req.subcategory:
         return update  # nothing to match yet: the category is asked for as a missing detail
     found = match_category(categories, category_text, req.subcategory)
+    # what was chosen earlier may have been switched off since
+    active = {c.id for c in categories} | {s.id for c in categories for s in c.subcategories}
     if found.category:
         update.update(category=found.category.name, category_id=found.category.id)
         if found.subcategory:
@@ -34,7 +36,10 @@ def _category(req: EventRequirements, platform: Platform, text: str, problems: P
         update["category"] = category_text if found.certain else None
     if found.ask:
         said = req.subcategory if found.ask == "subcategory" else category_text
-        if not found.certain:
+        earlier = req.category_id if found.ask == "category" else req.subcategory_id
+        if earlier and earlier not in active:
+            note = f"'{said}' is no longer available."
+        elif not found.certain:
             note = f"'{said}' is not exactly in the platform's list. Which one do you mean?"
         elif said and found.ask == "category":
             note = f"I could not match '{said}'."

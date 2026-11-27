@@ -63,8 +63,9 @@ def test_complete_request_goes_through_conversation_and_planning() -> None:
     assert result["status"] == "plan_ready"
     assert result["event_plan"]["title"] == "PyCon India"
     assert result["node_trace"] == [
-        "load_thread", "check_policy", "detect_intent", "extract_requirements", "match_platform", "suggest_description", "completeness_check",
-        "planning_placeholder", "receive_requirements", "read_platform", "draft_plan", "validate_plan",
+        "load_thread", "check_policy", "detect_intent", "extract_requirements", "match_platform", "suggest_description", "suggest_sessions",
+        "completeness_check", "planning_placeholder", "receive_requirements", "read_platform", "validate_requirements", "draft_plan",
+        "validate_plan",
     ]
 
 

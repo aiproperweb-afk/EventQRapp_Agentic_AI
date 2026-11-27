@@ -1,6 +1,6 @@
 """Planning subgraph nodes: the user's answers become one typed EventPlan.
 
-The plan is built by code from what the user gave or chose, and from what the platform sets (time zone, administrator's switches and
+The details are checked first (validation.py); anything the user can put right goes back to the conversation as a question. The plan is built by code from what the user gave or chose, and from what the platform sets (time zone, administrator's switches and
 price). Nothing else is filled in: a detail without an answer stops planning.
 """
 
@@ -12,19 +12,22 @@ from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 
 from app.core.config import get_settings
+from app.graph.planning.validation import STILL_NEEDED, check_requirements
 from app.graph.state import EventAgentState
 from app.schemas.plan import (
     EventPlan,
     PlanningError,
     Source,
     event_window,
-    requirement_problems,
     session_window,
 )
 from app.schemas.requirements import EventRequirements
 from app.services.billing_rates import BillingRates, default_rates, price_for
 from app.services.platform import current_platform
 from app.utils.dates import resolve_dates
+
+# how many times planning may hand the details back in one run before it gives up
+MAX_CORRECTIONS = 3
 
 
 def _failure(error: PlanningError, node: str) -> dict[str, Any]:
@@ -36,23 +39,12 @@ def _now() -> datetime:
 
 
 def receive_requirements(state: EventAgentState) -> dict[str, Any]:
-    """Accept only requirements a plan can be built from: every detail answered and usable."""
-    raw = state.get("requirements") or {}
+    """Take the requirements; data that is not an event's requirements at all cannot be put right by asking."""
     try:
-        req = EventRequirements.model_validate(raw)
+        EventRequirements.model_validate(state.get("requirements") or {})
     except ValidationError as exc:
         return _failure(PlanningError(code="INVALID_REQUIREMENTS", message="The requirements are not valid.", details=[e["msg"] for e in exc.errors()]), "receive_requirements")
-
-    features = current_platform().features()
-    missing = req.get_missing_fields(features.rsvp, features.food_preference)
-    if missing:
-        return _failure(PlanningError(code="MISSING_REQUIREMENTS", message=f"Planning needs: {', '.join(missing)}.", fields=missing), "receive_requirements")
-
-    problems = requirement_problems(raw, _now(), features.rsvp)
-    if problems:
-        return _failure(PlanningError(code="INVALID_REQUIREMENTS", message=" ".join(problems.values()), fields=list(problems)), "receive_requirements")
-
-    return {"status": "planning", "planning_error": None, "node_trace": ["receive_requirements"]}
+    return {"status": "planning", "planning_error": None, "validation": {}, "node_trace": ["receive_requirements"]}
 
 
 def read_platform(state: EventAgentState) -> dict[str, Any]:
@@ -68,6 +60,23 @@ def read_platform(state: EventAgentState) -> dict[str, Any]:
             "rate_source": rates.rate_source, "gst_source": rates.gst_source,
         },
         "node_trace": ["read_platform"],
+    }
+
+
+def validate_requirements(state: EventAgentState) -> dict[str, Any]:
+    """Check every rule once more on the final details; what is wrong goes back to be asked, a limited number of times."""
+    problems = check_requirements(state.get("requirements") or {}, current_platform(), _now())
+    if not problems:
+        return {"node_trace": ["validate_requirements"]}
+    rounds = state.get("corrections") or 0
+    if rounds >= MAX_CORRECTIONS:
+        missing = all(reason == STILL_NEEDED for reason in problems.values())
+        message = f"Planning needs: {', '.join(problems)}." if missing else " ".join(problems.values())
+        code = "MISSING_REQUIREMENTS" if missing else "INVALID_REQUIREMENTS"
+        return _failure(PlanningError(code=code, message=message, fields=list(problems), details=list(problems.values())), "validate_requirements")
+    return {
+        "status": "needs_correction", "corrections": rounds + 1, "validation": {"reopen": True, "problems": problems},
+        "event_plan": None, "node_trace": ["validate_requirements"],
     }
 
 
@@ -129,7 +138,7 @@ def draft_plan(state: EventAgentState) -> dict[str, Any]:
     notes: list[str] = []
     now = _now()
     window = event_window(req.model_dump(), now.date(), now.tzinfo)
-    assert window is not None  # receive_requirements has already checked it
+    assert window is not None  # validate_requirements has already checked it
     start, end = window
     notes.append(f"Times are in {settings.default_time_zone}, the platform's time zone.")
 
@@ -137,6 +146,8 @@ def draft_plan(state: EventAgentState) -> dict[str, Any]:
         sessions = [{"title": settings.default_session_name, "start": start, "end": end}]
     else:
         sessions = []
+        if len(req.sessions) > 1:
+            notes.append(f"'{req.sessions[0].name}' is the entry session: it is created first.")
         for item in req.sessions:
             times = session_window(item.model_dump(), start, now.date())
             assert times is not None

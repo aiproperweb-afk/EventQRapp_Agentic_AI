@@ -19,6 +19,7 @@ from app.graph.conversation.answers import (
 from app.graph.conversation.description import suggest
 from app.graph.conversation.grounding import (
     EVENT_NOUNS,
+    candidate,
     candidates_from,
     fill_gaps,
     ground,
@@ -34,6 +35,8 @@ from app.graph.conversation.questions import (
     render,
     summary,
 )
+from app.graph.conversation.session_names import suggest_names
+from app.graph.planning.validation import STILL_NEEDED, session_slots
 from app.graph.state import ChatState, EventAgentState
 from app.prompts.extraction import (
     QUESTION_CONTEXT,
@@ -41,8 +44,14 @@ from app.prompts.extraction import (
     REQUIREMENTS_EXTRACTION_SYSTEM_PROMPT,
 )
 from app.prompts.intent import INTENT_DETECTION_SYSTEM_PROMPT
+from app.schemas.plan import event_window
 from app.schemas.questions import Question
-from app.schemas.requirements import EventRequirements, IntentCategory, IntentOutput
+from app.schemas.requirements import (
+    QUESTION_ORDER,
+    EventRequirements,
+    IntentCategory,
+    IntentOutput,
+)
 from app.services.llm import get_chat_model
 from app.services.platform import current_platform
 from app.services.policy import refusals, screen
@@ -54,9 +63,11 @@ MAX_QUESTION_ROUNDS = 30
 MODEL_ATTEMPTS = 2
 # a run that ended in one of these has finished: the next request on the thread starts a new set of requirements
 FINISHED_STATUSES = ("ready_for_planning", "plan_ready", "planning_failed", "max_iterations_reached")
+# the status of a thread whose last turn stopped before a plan came out
+UNFINISHED = "unfinished"
 UNCLEAR_REPLY = "I could not tell which question that answers. Please answer each question below."
 # typed answers to these are names and texts, which may mention anything
-_FREE_TEXT = frozenset({"title", "location", "host_name", "food_options", "sessions", "description", "description_confirm"})
+_FREE_TEXT = frozenset({"title", "location", "host_name", "food_options", "sessions", "sessions_confirm", "description", "description_confirm"})
 # the start of something asked of the assistant, as opposed to a name or a description
 _REQUEST_LIKE = re.compile(
     r"^\W*(?:please\s+)?(?:how|what|why|when|where|who|can|could|will|would|show|send|resend|change|reset|pay|cancel|delete|remove|give|tell|share|list|"
@@ -133,6 +144,8 @@ def load_thread(state: EventAgentState) -> dict[str, Any]:
         "restricted": [],
         "restricted_only": False,
         "iteration": 0 if finished else state.get("iteration") or 0,
+        "corrections": 0,
+        "validation": {},
         "event_plan": None,
         "planning_error": None,
         "node_trace": ["load_thread"],
@@ -140,6 +153,20 @@ def load_thread(state: EventAgentState) -> dict[str, Any]:
     if state.get("user_request"):
         update["messages"] = [HumanMessage(content=state["user_request"])]
     return update
+
+
+def take_back(state: EventAgentState) -> dict[str, Any]:
+    """Planning found something to put right: carry on with the same requirements, reading no message again."""
+    return {
+        "user_request": "",
+        "answers": {},
+        "pending_questions": [],
+        "missing_fields": [],
+        "event_plan": None,
+        "planning_error": None,
+        "validation": {**(state.get("validation") or {}), "reopen": False},
+        "node_trace": ["take_back"],
+    }
 
 
 # -------------------------------------------------------------------------
@@ -200,6 +227,8 @@ def handle_restricted(state: EventAgentState) -> dict[str, Any]:
 # -------------------------------------------------------------------------
 def detect_intent(state: EventAgentState) -> dict[str, Any]:
     """Detect user intent using structured output with rule-based fallback."""
+    if state.get("status") == UNFINISHED:  # an event is already being made
+        return {"intent": IntentCategory.CREATE_EVENT.value, "node_trace": ["detect_intent"]}
     user_text = _latest_user_text(state)
     detected: str | None = None
     for _ in range(MODEL_ATTEMPTS):
@@ -268,7 +297,7 @@ def apply_answers(state: EventAgentState) -> dict[str, Any]:
             candidates.pop(changed, None)
         if again:
             # the old value, if any, no longer stands
-            if name in requirements and name not in changes:
+            if name in requirements and name not in changes and name != "session_order":
                 requirements[name] = [] if name in ("sessions", "food_options") else None
             candidates[name] = again
 
@@ -378,14 +407,48 @@ def suggest_description(state: EventAgentState) -> dict[str, Any]:
 
 
 # -------------------------------------------------------------------------
-# Node 8: completeness_check
+# Node 8: suggest_sessions
+# -------------------------------------------------------------------------
+def suggest_sessions(state: EventAgentState) -> dict[str, Any]:
+    """Propose names for the sessions the user asked for without naming them. They are only offered: the user accepts them or not."""
+    req = dict(state.get("requirements") or {})
+    wanted = req.get("session_choice") == "MULTIPLE" and req.get("sessions_suggestion") == "ASKED" and not req.get("sessions")
+    today = _today()
+    # until the event's date and times are settled there is nothing to share out
+    window = event_window(req, today, None) if wanted else None
+    if not (req.get("title") and req.get("category") and window and window[1] > window[0]):
+        return {"node_trace": ["suggest_sessions"]}
+    errors: list[str] = []
+    names: list[str] = []
+    slots = session_slots(req, today)
+    if slots:
+        names = list(req.get("suggested_session_names") or [])
+        if len(names) != len(slots):
+            try:
+                names, errors = suggest_names(get_chat_model(), req["title"], req["category"], len(slots))
+            except Exception as exc:  # noqa: BLE001 - no model: the user lists them instead
+                names, errors = [], [f"Session suggestion error: {type(exc).__name__}"]
+    req["suggested_session_names"] = names
+    if not names:
+        req["sessions_suggestion"] = "FAILED"
+    return {"requirements": req, "errors": errors, "node_trace": ["suggest_sessions"]}
+
+
+# -------------------------------------------------------------------------
+# Node 9: completeness_check
 # -------------------------------------------------------------------------
 def completeness_check(state: EventAgentState) -> dict[str, Any]:
     """What is still missing, unclear or unusable, and the questions that will ask for it."""
     requirements = state.get("requirements") or {}
     platform = current_platform()
     now = datetime.now(ZoneInfo(get_settings().default_time_zone))
-    platform_problems = state.get("platform_problems") or {}
+    # what planning handed back is asked about with its reason, whether or not the rules here would have found it
+    handed_back = {
+        name: candidate("" if reason == STILL_NEEDED else reason)
+        for name, reason in ((state.get("validation") or {}).get("problems") or {}).items()
+        if name in QUESTION_ORDER
+    }
+    platform_problems = {**handed_back, **(state.get("platform_problems") or {})}
     missing, problems = pending_details(requirements, platform, platform_problems, now)
 
     # a reading waiting to be confirmed is kept until its detail has an answer
@@ -396,6 +459,8 @@ def completeness_check(state: EventAgentState) -> dict[str, Any]:
         texts = [problems.get(name), *(source.get("note") for source in found)]
         if name == "description" and requirements.get("description_choice") == "SUGGEST" and requirements.get("description_suggestion") == "":
             texts.append("I could not write a suggestion just now.")
+        if name == "sessions" and requirements.get("sessions_suggestion") == "FAILED" and not requirements.get("sessions"):
+            texts.append("I could not suggest sessions just now.")
         options = [option for source in found for option in source.get("options", [])]
         notes[name] = {"note": " ".join(dict.fromkeys(filter(None, texts))), "options": options}
 
@@ -408,6 +473,7 @@ def completeness_check(state: EventAgentState) -> dict[str, Any]:
         "candidates": candidates,
         "pending_questions": [question.model_dump() for question in questions],
         "collected": summary(requirements, list(problems) + list(platform_problems), now.date()),
+        "validation": {},
         "stalled": (state.get("stalled") or 0) + 1 if unchanged else 0,
         "last_requirements": requirements,
         "status": "requirements_complete" if not missing else "requirements_incomplete",
@@ -416,7 +482,7 @@ def completeness_check(state: EventAgentState) -> dict[str, Any]:
 
 
 # -------------------------------------------------------------------------
-# Node 9: ask_user
+# Node 10: ask_user
 # -------------------------------------------------------------------------
 def _said(message: str, answers: dict[str, str], questions: list[dict[str, Any]]) -> str:
     """The user's reply as one readable line each, for the conversation history."""

@@ -1,4 +1,7 @@
-"""Root event-agent graph assembly: conversation, then planning once the requirements are complete."""
+"""Root event-agent graph assembly: conversation, then planning once the requirements are complete.
+
+Planning that finds something the user can put right returns to the conversation, which asks about it.
+"""
 
 from collections.abc import Callable
 from functools import lru_cache
@@ -7,6 +10,7 @@ from typing import Any
 from langgraph.graph import END, START, StateGraph
 
 from app.graph.conversation.graph import build_conversation_graph
+from app.graph.conversation.nodes import UNFINISHED
 from app.graph.planning.graph import build_planning_graph
 from app.graph.state import EventAgentState
 from app.persistence.checkpointer import build_checkpointer
@@ -36,14 +40,27 @@ def _after_conversation(state: EventAgentState) -> str:
     return "planning" if state.get("status") == "ready_for_planning" else END
 
 
+def _after_planning(state: EventAgentState) -> str:
+    return "conversation" if state.get("status") == "needs_correction" else END
+
+
+def _start_turn(state: EventAgentState) -> dict[str, Any]:
+    """A new turn starts with nothing handed back. If the last one stopped after the questions but before a plan (a sign-in that expired,
+    a restart), its event is still being made: the details are kept and the new message continues it."""
+    stopped = state.get("status") in ("ready_for_planning", "needs_correction")
+    return {"validation": {}, **({"status": UNFINISHED} if stopped else {})}
+
+
 def build_agent_graph(checkpointer=None):
     """Build and compile the root graph with persistent checkpoint state."""
     graph = StateGraph(EventAgentState)
+    graph.add_node("start_turn", _start_turn)
     graph.add_node("conversation", _as_node(build_conversation_graph()))
     graph.add_node("planning", _as_node(build_planning_graph()))
-    graph.add_edge(START, "conversation")
+    graph.add_edge(START, "start_turn")
+    graph.add_edge("start_turn", "conversation")
     graph.add_conditional_edges("conversation", _after_conversation, ["planning", END])
-    graph.add_edge("planning", END)
+    graph.add_conditional_edges("planning", _after_planning, ["conversation", END])
     return graph.compile(
         checkpointer=(
             build_checkpointer() if checkpointer is None else checkpointer

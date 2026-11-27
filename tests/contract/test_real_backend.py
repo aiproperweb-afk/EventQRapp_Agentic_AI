@@ -10,10 +10,13 @@ import os
 import secrets
 import subprocess
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import MemorySaver
@@ -21,6 +24,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from app.api.deps import get_agent_service
 from app.core.config import get_settings
 from app.graph.graph import build_agent_graph
+from app.graph.planning.validation import requirement_problems
 from app.main import app
 from app.persistence.message_repository import MessageRepository
 from app.persistence.run_repository import RunRepository
@@ -45,6 +49,8 @@ def backend() -> Iterator[dict]:
         "PATH": os.environ["PATH"], "NODE_ENV": "test",
         "ATLAS_URL": f"{MONGO.rstrip('/')}/lgpsm_contract_{uuid4().hex[:10]}",
         "JWT_SECRET": secrets.token_hex(24), "JWT_REFRESH_SECRET": secrets.token_hex(24),
+        # as deployed: an event made without a chosen card gets the standard card
+        "MASTER_CARD_ONLY": "true",
     }
     fixture = Path(__file__).with_name("backend_fixture.js")
     # started from this folder, where there is no .env
@@ -101,13 +107,21 @@ def test_organizer_lookup(backend: dict) -> None:
     assert get_organizer(admin, "650000000000000000000077") is None
 
 
+def memory_service() -> AgentService:
+    if not _SERVICE:
+        _SERVICE.append(AgentService(
+            graph=build_agent_graph(checkpointer=MemorySaver()), thread_service=ThreadService(ThreadRepository(FakeCollection())),
+            message_repository=MessageRepository(FakeCollection()), run_repository=RunRepository(FakeCollection(), FakeCollection()),
+        ))
+    return _SERVICE[0]
+
+
+_SERVICE: list[AgentService] = []
+
+
 def test_the_agent_api_end_to_end(backend: dict, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_settings(), "lgpsm_backend_base_url", backend["url"])
-    service = AgentService(
-        graph=build_agent_graph(checkpointer=MemorySaver()), thread_service=ThreadService(ThreadRepository(FakeCollection())),
-        message_repository=MessageRepository(FakeCollection()), run_repository=RunRepository(FakeCollection(), FakeCollection()),
-    )
-    app.dependency_overrides[get_agent_service] = lambda: service
+    app.dependency_overrides[get_agent_service] = memory_service
     api = TestClient(app)
     request = (
         "Create a Conference called Soil Summit in Pune on 2031-03-02 for 80 guests, hosted by Soil Trust, contact 9876543210, "
@@ -160,3 +174,127 @@ def test_the_agent_api_end_to_end(backend: dict, monkeypatch: pytest.MonkeyPatch
         assert send(request, "staff").status_code == 403
     finally:
         app.dependency_overrides.clear()
+
+
+def create_payload(plan: dict) -> dict:
+    """What creating this plan will send (the agent itself only reads until the write tools of phase 9)."""
+    payload = {
+        "title": plan["title"], "description": plan["description"] or plan["title"], "categoryId": plan["category"]["category_id"],
+        "location": {"address": plan["location"]["name"]}, "hostName": plan["host"]["name"], "contactNumber": plan["host"]["contact_number"],
+        "schedule": {"start": utc(plan["schedule"]["start"]), "end": utc(plan["schedule"]["end"])}, "invitationType": plan["invitation_type"],
+        "rsvp": {"enabled": plan["rsvp"]["enabled"], "allowAllInvited": True, "allowNotResponded": False, "allowDeclined": False},
+        "dietaryPreference": {"enabled": plan["food_preference"]["enabled"], "options": plan["food_preference"]["options"]},
+    }
+    if plan["category"]["subcategory_id"]:
+        payload["subcategoryId"] = plan["category"]["subcategory_id"]
+    if plan["rsvp"]["last_date"]:
+        last = datetime.fromisoformat(f"{plan['rsvp']['last_date']}T23:59:00+05:30")
+        payload["rsvp"]["acceptanceLastDate"] = utc(min(last, datetime.fromisoformat(plan["schedule"]["end"])).isoformat())
+    return payload
+
+
+def utc(value: str) -> str:
+    return datetime.fromisoformat(value).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def post(backend: dict, who: str, path: str, body: dict) -> httpx.Response:
+    return httpx.post(f"{backend['url']}{path}", json=body, headers={"Authorization": f"Bearer {backend['tokens'][who]}"}, timeout=60)
+
+
+WHAT = "Create a Conference called Soil Summit in Pune on 2031-03-02 from 10am to 5pm for 80 guests, hosted by Soil Trust, contact 9876543210"
+ACCEPTED = {
+    "one session": f"{WHAT}, digital invitations, no RSVP, no food preference, one session, no description",
+    "rsvp, food and sessions": (
+        f"{WHAT}, both digital and printed invitations, with RSVP by 1 March 2031, food options: Veg, Jain, description: Our yearly day. "
+        "Sessions: Keynote 10am-11am; Field walk 2pm-5pm"
+    ),
+    "several days": (
+        "Create a Conference called Soil Week in Pune on 2-4 March 2031 from 10am to 5pm, hosted by Soil Trust, contact 9876543210, "
+        "printed cards only, one session, no description, 10 guests"
+    ),
+    "overnight": (
+        "Create a Wedding called Night Feast in Pune on 2031-03-02 from 8pm to 1am next day, hosted by Soil Trust, contact 9876543210, "
+        "digital invitations, no RSVP, no food preference, one session, no description, 10 guests"
+    ),
+    "longest values": (
+        f"Create a Conference called {'Soil ' * 9}Meet! in {'Pune ' * 9}Hall! on 2031-03-02 from 10am to 5pm, hosted by {'S' * 100}, "
+        f"contact 9876543210, digital invitations, no RSVP, no food preference, one session, no description, 10 guests"
+    ),
+}
+
+
+def test_the_real_backend_accepts_every_ready_plan(backend: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "lgpsm_backend_base_url", backend["url"])
+    app.dependency_overrides[get_agent_service] = memory_service
+    api = TestClient(app)
+    answers = {"location": "Pune " * 9 + "Hall!", "host_name": "S" * 100, "title": "Soil " * 9 + "Meet!", "session_order": "TIME"}
+    headers = {"Authorization": f"Bearer {backend['tokens']['organizer']}"}
+    try:
+        for case, message in ACCEPTED.items():
+            body = api.post("/api/agent/threads", json={"message": message}, headers=headers).json()
+            for _ in range(6):  # whatever a sentence did not settle is answered as a user would
+                if body["status"] != "needs_input":
+                    break
+                reply = {}
+                for q in body["questions"]:
+                    reply[q["id"]] = answers.get(q["id"]) or q["options"][0]["value"]
+                body = api.post(f"/api/agent/threads/{body['thread_id']}/messages", json={"answers": reply}, headers=headers).json()
+            assert body["status"] == "plan_ready", (case, body)
+            plan = body["plan"]
+            assert plan["category"]["status"] == "resolved", case
+
+            created = post(backend, "organizer", "/api/v1/events", create_payload(plan))
+            assert created.status_code == 201, (case, created.text)
+            event_id = created.json()["data"]["eventId"]
+            for item in plan["sessions"]:
+                session = {"name": item["title"], "schedule": {"start": utc(item["start"]), "end": utc(item["end"])}}
+                made = post(backend, "organizer", f"/api/v1/events/{event_id}/sessions", session)
+                assert made.status_code == 201, (case, item, made.text)
+            stored = httpx.get(f"{backend['url']}/api/v1/events/{event_id}", headers=headers, timeout=30).json()["data"]
+            assert (stored["title"], stored["status"]) == (plan["title"], "PUBLISHED"), case
+            assert utc(stored["schedule"]["start"].replace("Z", "+00:00")) == utc(plan["schedule"]["start"]), case
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_the_real_backend_refuses_what_validation_refuses(backend: dict) -> None:
+    """The limits the agent checks are the backend's: each of these is refused by both."""
+    category = search_categories(client_for(backend, "organizer"))
+    corporate = next(c for c in category if c.name == "Corporate")
+    good = {
+        "title": "Soil Summit", "description": "A day", "categoryId": corporate.id, "subcategoryId": corporate.subcategories[0].id,
+        "location": {"address": "Pune"}, "hostName": "Soil Trust", "contactNumber": "9876543210",
+        "schedule": {"start": "2031-03-02T04:30:00.000Z", "end": "2031-03-02T11:30:00.000Z"}, "invitationType": "DIGITAL",
+    }
+    requirements = {"title": "Soil Summit", "location": "Pune", "date": "2031-03-02", "start_time": "10:00", "end_time": "17:00"}
+    now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    for change, local, field in (
+        ({"title": "x" * 51}, {"title": "x" * 51}, "title"),
+        ({"title": "🎉" * 51}, {"title": "🎉" * 51}, "title"),
+        ({"location": {"address": "🎉" * 51}}, {"location": "🎉" * 51}, "location"),
+        ({"hostName": "x" * 101}, {"host_name": "x" * 101}, "host_name"),
+        ({"description": "x" * 181}, {"description": "x" * 181}, "description"),
+        ({"schedule": {"start": "2020-03-02T04:30:00.000Z", "end": "2020-03-02T11:30:00.000Z"}}, {"date": "2020-03-02"}, "date"),
+        ({"schedule": {"start": "2031-03-02T11:30:00.000Z", "end": "2031-03-02T04:30:00.000Z"}}, {"start_time": "17:00", "end_time": "10:00"}, "end_time"),
+        ({"dietaryPreference": {"enabled": True, "options": []}}, None, "food_options"),
+    ):
+        reply = post(backend, "organizer", "/api/v1/events", {**good, **change})
+        assert reply.status_code == 400, (field, reply.status_code, reply.text)
+        if local is not None:
+            assert field in requirement_problems({**requirements, **local}, now), field
+    # a host name the request check allows but the database does not: 51 emoji are 102 to it
+    assert post(backend, "organizer", "/api/v1/events", {**good, "hostName": "🎉" * 51}).status_code >= 400
+    assert "host_name" in requirement_problems({**requirements, "host_name": "🎉" * 51}, now)
+
+    # the longest values the agent lets through are accepted, with the standard card and no card chosen
+    longest = {"title": "🎉" * 50, "location": {"address": "🎉" * 50}, "hostName": "🎉" * 50, "description": "🎉" * 180}
+    accepted = post(backend, "organizer", "/api/v1/events", {**good, **longest})
+    assert accepted.status_code == 201, accepted.text
+    event_id = accepted.json()["data"]["eventId"]
+    outside = {"name": "Late", "schedule": {"start": "2031-03-02T12:00:00.000Z", "end": "2031-03-02T13:00:00.000Z"}}
+    backwards = {"name": "Back", "schedule": {"start": "2031-03-02T06:00:00.000Z", "end": "2031-03-02T05:00:00.000Z"}}
+    hour = {"start": "2031-03-02T05:00:00.000Z", "end": "2031-03-02T06:00:00.000Z"}
+    for session in (outside, backwards, {"name": "x" * 101, "schedule": hour}, {"name": "🎉" * 51, "schedule": hour}):
+        assert post(backend, "organizer", f"/api/v1/events/{event_id}/sessions", session).status_code >= 400, session
+    longest_session = post(backend, "organizer", f"/api/v1/events/{event_id}/sessions", {"name": "🎉" * 50, "schedule": hour})
+    assert longest_session.status_code == 201, longest_session.text

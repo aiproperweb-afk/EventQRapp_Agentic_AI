@@ -5,6 +5,11 @@ from app.graph.state import EventAgentState
 from app.schemas.requirements import IntentCategory
 
 
+def route_by_entry(state: EventAgentState) -> str:
+    """A new turn starts by loading the thread; one handed back by planning carries on with what it has."""
+    return "take_back" if (state.get("validation") or {}).get("reopen") else "load_thread"
+
+
 def route_by_policy(state: EventAgentState) -> str:
     """After the policy check: refused requests end there; during questions, a refused answer is not read and the questions are repeated."""
     answering = bool(state.get("missing_fields"))

@@ -67,7 +67,9 @@ class EventAgentState(TypedDict, total=False):
     event_plan: dict[str, Any] | None
     planning_error: dict[str, Any] | None
     worker_results: Annotated[dict[str, Any], merge_worker_results]
+    # what planning found wrong and handed back to the conversation, and how often it has done so in this run
     validation: dict[str, Any]
+    corrections: int
     evaluation: dict[str, Any]
     approval: dict[str, Any]
     event_id: str | None

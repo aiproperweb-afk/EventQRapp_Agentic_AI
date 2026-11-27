@@ -19,10 +19,13 @@ from app.graph.conversation.nodes import (
     planning_placeholder,
     respond,
     suggest_description,
+    suggest_sessions,
+    take_back,
 )
 from app.graph.conversation.routing import (
     route_after_answers,
     route_by_completeness,
+    route_by_entry,
     route_by_intent,
     route_by_policy,
 )
@@ -42,6 +45,8 @@ def build_conversation_graph(checkpointer=None):
     graph.add_node("extract_requirements", extract_requirements)
     graph.add_node("match_platform", match_platform)
     graph.add_node("suggest_description", suggest_description)
+    graph.add_node("suggest_sessions", suggest_sessions)
+    graph.add_node("take_back", take_back)
     graph.add_node("completeness_check", completeness_check)
     graph.add_node("ask_user", ask_user)
 
@@ -55,7 +60,9 @@ def build_conversation_graph(checkpointer=None):
     graph.add_node("handle_max_iterations", handle_max_iterations)
 
     # Edges
-    graph.add_edge(START, "load_thread")
+    graph.add_conditional_edges(START, route_by_entry, ["load_thread", "take_back"])
+    # details planning handed back go straight to matching and asking
+    graph.add_edge("take_back", "match_platform")
     graph.add_edge("load_thread", "check_policy")
     graph.add_conditional_edges(
         "check_policy", route_by_policy, ["detect_intent", "handle_restricted", "apply_answers", "completeness_check"]
@@ -76,10 +83,11 @@ def build_conversation_graph(checkpointer=None):
         },
     )
 
-    # Creation flow: extraction -> platform matching -> an asked-for suggestion -> completeness
+    # Creation flow: extraction -> platform matching -> asked-for suggestions -> completeness
     graph.add_edge("extract_requirements", "match_platform")
     graph.add_edge("match_platform", "suggest_description")
-    graph.add_edge("suggest_description", "completeness_check")
+    graph.add_edge("suggest_description", "suggest_sessions")
+    graph.add_edge("suggest_sessions", "completeness_check")
 
     # Completeness routing: loop or transition to planning placeholder
     graph.add_conditional_edges(

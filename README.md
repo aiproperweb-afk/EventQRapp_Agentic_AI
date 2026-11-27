@@ -2,9 +2,14 @@
 
 Python service for LGPSM, built with FastAPI and LangGraph.
 
-## What works today (playbook version 2, phases 1–6)
+## What works today (playbook version 2, phases 1–7)
 
-- **Root graph:** conversation subgraph, then planning subgraph once the requirements are complete.
+- **Root graph:** conversation subgraph, then planning subgraph once the requirements are complete; planning returns to the questions
+  when something has to be put right (at most three times in a run).
+- **Validation:** every rule the platform applies is checked by code (`design/ARCHITECTURE.md` 4.1); a problem is asked again with
+  its reason.
+- **Suggested sessions:** when a number of sessions is asked for without names, "Suggest them" offers names from the model with
+  times shared out by rule; used only when accepted.
 - **No assumptions:** what the user says is taken and not asked again; everything else is asked as a question with options to pick
   or a box to type in, up to four at a time. Unclear values (a date without a year, "6:00", part of a name, anything only the
   model read) are offered to confirm. Answers are checked by rule. See `design/ARCHITECTURE.md` 2.5.
@@ -20,7 +25,7 @@ Python service for LGPSM, built with FastAPI and LangGraph.
   before anything keeps them, and the backend client can make only a fixed list of reads. See `design/ARCHITECTURE.md` 2.4.
 - **Persistence:** MongoDB checkpoints and agent records (threads, messages, runs, approvals), one active run per thread.
 
-Not built yet: further validation and session suggestions (7), approval (8), write tools (9), execution (10), chat screens (11),
+Not built yet: approval (8), write tools (9), execution (10), chat screens (11),
 hardening (12). **Nothing is created on the platform yet:** the agent only reads from the backend.
 
 ## HTTP API
@@ -73,7 +78,7 @@ Without a `platform` argument the agent cannot ask the backend: the category sta
 |---|---|
 | `needs_input` | Paused; `__interrupt__[0].value` holds `questions`, `collected`, `missing_fields` and `question` (as text). Reply on the same thread with `answers={...}` and/or `user_request`. |
 | `plan_ready` | `event_plan` holds the plan. |
-| `planning_failed` | `planning_error` holds `code`, `message`, `fields`, `details`. |
+| `planning_failed` | `planning_error` holds `code`, `message`, `fields`, `details`: a problem remained after three returns to the questions, or the data was unusable. |
 | `general_query_handled`, `update_event_deferred`, `manage_sessions_deferred` | Not an event-creation request. |
 | `max_iterations_reached` | Four rounds in a row added nothing, or thirty rounds passed. |
 | `not_permitted` | The request is something the assistant does not do; `reply` says why and gives the steps. |
@@ -85,7 +90,7 @@ requirements. `user_id` is required and must come from authentication, never fro
 
 - `app/api/`: HTTP routes.
 - `app/core/`: application configuration.
-- `app/graph/`: state, root graph, `conversation/`, `planning/`; `review/` and `execution/` are placeholders.
+- `app/graph/`: state, root graph, `conversation/`, `planning/` (with `validation.py`); `review/` and `execution/` are placeholders.
 - `app/schemas/`: requirement, plan, chat and persistence models.
 - `app/prompts/`: prompts (intent, extraction, description suggestion; the rest are placeholders).
 - `app/persistence/`: MongoDB checkpointer, repositories and indexes.
@@ -107,7 +112,8 @@ Needs for the real flow: MongoDB (`AGENT_MONGO_URI`) and Ollama with `AGENT_LLM_
 ```bash
 pytest                                                   # no model or database needed
 AGENT_TEST_MONGO_URI=mongodb://localhost:27017 pytest    # adds the database tests (throw-away database, dropped afterwards)
-# also runs the real backend locally in test mode (its .env is not read) and checks the read tools against it
+# also runs the real backend locally in test mode (its .env is not read): checks the read tools, and creates each planned event on
+# it to prove the backend accepts it
 AGENT_TEST_BACKEND_DIR=../Project/Backend/LGPSM-backend AGENT_TEST_MONGO_URI=mongodb://localhost:27017 pytest
 ruff check app tests
 ```

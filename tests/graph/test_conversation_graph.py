@@ -164,6 +164,7 @@ def test_complete_request_extraction_and_planning_transition() -> None:
         "extract_requirements",
         "match_platform",
         "suggest_description",
+        "suggest_sessions",
         "completeness_check",
         "planning_placeholder",
     ]
