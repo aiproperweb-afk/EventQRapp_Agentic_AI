@@ -32,7 +32,7 @@ Version 1 was written before much of the current product. These are the correcti
 - **Email invitations are free.** A guest is billed **once**, when invited on WhatsApp (including Email + WhatsApp) or when their printed card is downloaded.
 - Price per guest = the organizer's own rate if the administrator set one, otherwise the platform rate. Platform default **₹3**; an organizer rate can be ₹0–20. A new platform rate applies to events created from then on.
 - **GST 18%** by default, changeable by the administrator; it applies to bills made from then on.
-- The organizer pays (Razorpay) **before** a WhatsApp invitation is sent or a card is downloaded. When an administrator sends for an organizer, the organizer still pays for WhatsApp (the administrator sends them a payment request); an administrator's card downloads are not billed. Nothing is charged for WhatsApp while the server cannot send it.
+- The organizer pays (Razorpay) **before** a WhatsApp invitation is sent or a card is downloaded. When an administrator sends for an organizer, the organizer still pays for WhatsApp and the administrator chooses how: **Pay Now** (payment request, nothing sent until paid), **Pay Later** (sent now, due by the event's end, with reminders 3 days and 1 day before and when overdue) or **Payment Settled** (money received outside the app is recorded); an administrator's card downloads are not billed. Nothing is charged for WhatsApp while the server cannot send it.
 - Creating an event costs nothing.
 - Bill = guests × rate, rounded to paise, plus GST rounded to paise. Example: 80 guests → ₹240.00 + ₹43.20 = ₹283.20.
 

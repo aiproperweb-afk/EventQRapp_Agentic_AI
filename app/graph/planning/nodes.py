@@ -94,7 +94,7 @@ def _billing(req: EventRequirements, rates: BillingRates, notes: list[str]) -> d
         unsure = " The rate shown is the platform's usual one: your own rate, set by the administrator, could not be read."
     if rates.gst_source == "assumed_default":
         unsure += " The GST shown is the usual rate and could not be confirmed."
-    notes.append(f"Creating the event and email invitations are free. A guest invited on WhatsApp or given a printed card is billed once, at {price}, paid before it goes out.{unsure}")
+    notes.append(f"Creating the event and email invitations are free. A guest invited on WhatsApp or given a printed card is billed once, at {price}, paid before it goes out (an administrator may instead allow payment by the event's end).{unsure}")
     if req.ticket_price_mentioned:
         notes.append("Ticket prices cannot be set: the administrator sets the price per guest.")
     return estimate

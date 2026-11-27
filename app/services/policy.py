@@ -53,7 +53,7 @@ TOPICS: tuple[Topic, ...] = (
             "Organizers: open Billing to see what is due; press Pay now next to an event to pay securely.",
             "Invoices: on Billing, tick them and press Download Statement, or use the download icon of one invoice.",
             "Email invitations are free. For WhatsApp invitations and printed cards the bill is shown first. The administrator sets the price per guest.",
-            "Administrators: use Earnings, and Settings > Price Rate Settings.",
+            "Administrators: use Earnings, and Settings > Price Rate Settings. Pay Now, Pay Later and Payment Settled are chosen when sending WhatsApp invitations.",
         ),
         # "pay" as something to do, not a word in a name ("Pay & Park Ground")
         r"^\W*pay\b(?!\s*&)|\b(?:to|i|we|you|please|can|should|must|let me|kindly)\s+pay\b|\bpay\s+(?:now|my|the|our|for|this|that|with|via|by|using|online)\b|\bpaying\b",
