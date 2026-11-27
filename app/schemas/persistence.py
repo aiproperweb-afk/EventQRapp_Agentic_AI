@@ -56,7 +56,11 @@ class AgentApproval(BaseModel):
     thread_id: str
     approval_type: Literal["PLAN", "PUBLISH"]
     snapshot: dict[str, Any]
-    status: Literal["pending", "approved", "rejected"] = "pending"
+    # whose plan it is, which version of it on the thread, and a fingerprint of its exact content
+    user_id: str = ""
+    revision: int = 1
+    digest: str = ""
+    status: Literal["pending", "approved", "rejected", "superseded"] = "pending"
     decider: str | None = None
     timestamp: datetime = Field(default_factory=utc_now)
     decided_at: datetime | None = None

@@ -1,6 +1,6 @@
 ---
 title: "Event Creation Agent: Architecture"
-subtitle: "Version 2.2 · 27 November 2026 · replaces version 1.0"
+subtitle: "Version 2.3 · 27 November 2026 · replaces version 1.0"
 ---
 
 # 1. What changed since version 1
@@ -115,10 +115,10 @@ Principles: the user's words and choices are the only source of event details, a
 
 1. **Conversation.** Load the thread, screen the message and answers against the restrictions (section 2.4), detect the intent, take the answers and read the message, match the category (and an administrator's organizer) to the platform, write a description if one was asked for, ask for what is missing (section 2.5). Other requests never start event creation.
 2. **Planning.** Read the platform's switches and the organizer's price, check every rule (section 4.1), build the plan with code from the answers. Anything the user can put right goes back to step 1 as a question, at most three times in one run.
-3. **Review.** Show the plan with sources, notes and the price. Approve, edit (re-plan the affected part) or reject.
+3. **Review.** Show the plan with sources, notes and the price. Approve, edit or reject (section 7). An edit returns to step 1 for whatever it leaves open, then to step 2.
 4. **Execution.** Create the event once, create its sessions, read both back and compare, report the link and the next steps (add guests, send).
 
-Built today: conversation, validation and planning, signed in against the backend and served over HTTP (playbook phases 1–7). Approval and execution follow the playbook.
+Built today: conversation, validation, planning and approval, signed in against the backend and served over HTTP (playbook phases 1–8). Writing and execution follow the playbook.
 
 ## 4.1 Validation
 
@@ -139,20 +139,22 @@ Code only (`app/graph/planning/validation.py`). The conversation asks again with
 | Organizer (administrators) | Still an active organizer |
 | Expected guests | Up to 1,000,000 (the agent's limit; used only for the estimate) |
 
-Two cases are not checked. A card design's shorter title limit: no card is chosen, and the standard card has none. The type, when the category list cannot be read: the plan says it is not matched, and the write step must refuse it.
+A card design's shorter title limit is not checked: no card is chosen, and the standard card has none. When the category list cannot be read, the plan says the type is not matched; it cannot be approved until it is checked.
 
 # 5. State, plan and status
 
-API: `POST /api/agent/threads` (a message), `POST /api/agent/threads/{id}/messages` (a message, `answers` by question id, or both), `GET /api/agent/threads/{id}`, each with the user's LGPSM bearer token. A reply that needs input carries the questions with their options and what has been collected.
+API: `POST /api/agent/threads` (a message), `POST /api/agent/threads/{id}/messages` (a message, `answers` by question id, or both), `GET /api/agent/threads/{id}`, and `GET`/`POST /api/agent/approvals/{id}` (one plan version; approve, edit or reject), each with the user's LGPSM bearer token. A reply that needs input carries the questions with their options and what has been collected.
 
-State: thread and user ids, messages, requirements, missing fields with reasons, pending questions, readings waiting to be confirmed, what planning handed back and how often, plan, planning error, errors, node trace, question rounds, status; later approval, event id and execution steps. A turn that stops after the questions but before a plan (an expired sign-in, a restart) keeps the details, and the next message continues it.
+State: thread and user ids, messages, requirements, missing fields with reasons, pending questions, readings waiting to be confirmed, what planning handed back and how often, plan, planning error, approval (id, version, status), errors, node trace, question rounds, status; later event id and execution steps. A turn that stops after the questions but before a plan (an expired sign-in, a restart) keeps the details, and the next message continues it.
 
 **EventPlan (version 3):** title, description, category (resolved or unresolved), location, host (name, number), schedule with time zone, invitation type, RSVP, food preference, sessions, billing (rate, GST, source of the rate, expected guests, estimate), a source for every value (the user or the platform; nothing is "suggested"), and notes to read before creating.
 
 | Status | Meaning |
 |---|---|
 | `needs_input` | Waiting for an answer |
-| `plan_ready` | A valid plan is ready (approval follows in phase 8) |
+| `awaiting_approval` | A valid plan is shown and a decision is asked |
+| `approved` | The user approved that version; nothing is created until execution is built |
+| `rejected` | The plan was discarded |
 | `planning_failed` | Structured error (code, message, fields, details): a problem remained after three returns to the questions, or the data was not usable at all |
 | `general_query_handled`, `update_event_deferred`, `manage_sessions_deferred` | Not event creation |
 | `max_iterations_reached` | The questions stopped getting anywhere (section 2.5) |
@@ -179,7 +181,28 @@ Tools run with the signed-in user's token, which is held only for the request. T
 
 # 7. Human approval
 
-One approval, of an exact plan version, stored with its snapshot. The summary states: *the event is live once created; guests receive nothing until you send invitations; email invitations are free, and each guest invited on WhatsApp or given a printed card costs the shown price plus GST*. Edits create a new version and need a new approval. The write tools check the approval themselves, not only the graph.
+One approval, of an exact plan version, stored with its snapshot and a fingerprint of it (`agent_approvals`: `pending`, then `approved`, `rejected` or `superseded`).
+
+**What is shown:** every detail with its source, the price per guest and GST (e-mail invitations are free), any estimate, the notes, and that *the event is live once created; guests receive nothing until you send invitations*.
+
+**How it is decided**
+
+| The user | Result |
+|---|---|
+| Picks **Approve** | The platform is checked again as it is now. Unchanged: approved. A figure or switch differs: a new version is shown. Something no longer allowed: it is asked about |
+| Picks **Reject** | Discarded; the next message starts a new event |
+| Picks **Edit** | Asked what to change: pick a detail (it is asked again) or type the change |
+| Types a change | Screened like any message (2.4), read by rule into a typed patch. Only what it changes or leaves open is asked; the new version needs its own approval |
+| Types "yes", "approve" or "reject" | Nothing is decided: Approve and Reject count only as the option, which names the version |
+| Types a whole new event | Asked to reject the plan first |
+
+Reading a change uses no model. A part that cannot be read is said, and a value with two readings is asked. A thread goes through at most 20 versions.
+
+**Refused:** a decision for an earlier version, a second decision, and anyone else's (they are told it does not exist). A plan cannot be approved while the type list or the event settings cannot be read.
+
+**A failed turn never decides later.** A run that fails halfway resumes where it stopped, with the reply it had already taken. Each reply is therefore tied to its turn: a replayed one is discarded, and the newer reply goes to the question asked again. A decision already saved stands.
+
+**Before writing,** the tools call `require_approval`: the same user and thread, status `approved`, the latest version, an unaltered snapshot, and a platform that would still take it (start in the future, type and organizer active, same price and GST, nothing used switched off). They send only the snapshot it returns.
 
 # 8. Persistence, security and errors
 
@@ -191,6 +214,7 @@ One approval, of an exact plan version, stored with its snapshot. The summary st
 |---|---|
 | Model output invalid or model down | One more attempt, then rules; a missing description suggestion is said, and the user types one or none |
 | Value the platform would refuse | Ask the user, with the reason |
+| A turn fails during a decision | Nothing is decided; the decision is asked again |
 | Backend timeout or 5xx | Retry up to twice with backoff |
 | Backend 4xx or 403 | No retry; ask the user or stop |
 | Partial execution | Keep what was created, resume only the failed steps, never a second event |

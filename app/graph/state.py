@@ -71,7 +71,10 @@ class EventAgentState(TypedDict, total=False):
     validation: dict[str, Any]
     corrections: int
     evaluation: dict[str, Any]
+    # the plan version being decided ({approval_id, revision, digest, status}), where the review is, and the reply it is acting on
     approval: dict[str, Any]
+    review: dict[str, Any]
+    decision: dict[str, Any]
     event_id: str | None
     execution: dict[str, Any]
     node_trace: Annotated[list[str], operator.add]

@@ -1,6 +1,7 @@
-"""Root event-agent graph assembly: conversation, then planning once the requirements are complete.
+"""Root event-agent graph assembly: conversation, planning once the requirements are complete, then the user's decision on the plan.
 
-Planning that finds something the user can put right returns to the conversation, which asks about it.
+Planning that finds something the user can put right returns to the conversation, which asks about it; so does a change asked for
+during review.
 """
 
 from collections.abc import Callable
@@ -12,6 +13,7 @@ from langgraph.graph import END, START, StateGraph
 from app.graph.conversation.graph import build_conversation_graph
 from app.graph.conversation.nodes import UNFINISHED
 from app.graph.planning.graph import build_planning_graph
+from app.graph.review.graph import build_review_graph
 from app.graph.state import EventAgentState
 from app.persistence.checkpointer import build_checkpointer
 from app.persistence.database import get_mongo_database
@@ -41,13 +43,19 @@ def _after_conversation(state: EventAgentState) -> str:
 
 
 def _after_planning(state: EventAgentState) -> str:
+    if state.get("status") == "needs_correction":
+        return "conversation"
+    return "review" if state.get("status") == "plan_ready" else END
+
+
+def _after_review(state: EventAgentState) -> str:
     return "conversation" if state.get("status") == "needs_correction" else END
 
 
 def _start_turn(state: EventAgentState) -> dict[str, Any]:
     """A new turn starts with nothing handed back. If the last one stopped after the questions but before a plan (a sign-in that expired,
     a restart), its event is still being made: the details are kept and the new message continues it."""
-    stopped = state.get("status") in ("ready_for_planning", "needs_correction")
+    stopped = state.get("status") in ("ready_for_planning", "needs_correction", "plan_ready", "awaiting_approval")
     return {"validation": {}, **({"status": UNFINISHED} if stopped else {})}
 
 
@@ -57,10 +65,12 @@ def build_agent_graph(checkpointer=None):
     graph.add_node("start_turn", _start_turn)
     graph.add_node("conversation", _as_node(build_conversation_graph()))
     graph.add_node("planning", _as_node(build_planning_graph()))
+    graph.add_node("review", _as_node(build_review_graph()))
     graph.add_edge(START, "start_turn")
     graph.add_edge("start_turn", "conversation")
     graph.add_conditional_edges("conversation", _after_conversation, ["planning", END])
-    graph.add_conditional_edges("planning", _after_planning, ["conversation", END])
+    graph.add_conditional_edges("planning", _after_planning, ["conversation", "review", END])
+    graph.add_conditional_edges("review", _after_review, ["conversation", END])
     return graph.compile(
         checkpointer=(
             build_checkpointer() if checkpointer is None else checkpointer

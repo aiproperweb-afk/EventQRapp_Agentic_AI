@@ -19,6 +19,7 @@ from app.persistence.run_repository import (
 )
 from app.persistence.thread_repository import ThreadRepository
 from app.services.agent_service import AgentService
+from app.services.approval_service import ApprovalService
 from app.services.thread_service import ThreadService
 from app.utils.errors import PersistenceUnavailableError
 from tests.persistence.fakes import FakeCollection
@@ -82,6 +83,7 @@ def test_agent_service_passes_thread_id_to_checkpointed_graph() -> None:
         thread_service=ThreadService(threads),
         message_repository=messages,
         run_repository=runs,
+        approval_service=ApprovalService(ApprovalRepository(FakeCollection())),
     )
 
     result = service.invoke(

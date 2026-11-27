@@ -1,5 +1,6 @@
 """Application service for persistent, serialized graph invocations."""
 
+import re
 from typing import Any
 from uuid import uuid4
 
@@ -12,12 +13,19 @@ from app.graph.state import EventAgentState
 from app.persistence.message_repository import MessageRepository
 from app.persistence.run_repository import RunRepository
 from app.persistence.thread_repository import ThreadRepository
-from app.services.agent_replies import build_reply
+from app.services.agent_replies import build_reply, paused_status
+from app.services.approval_service import ApprovalService, use_approvals
 from app.services.platform import Platform, use_platform
 from app.services.privacy import privacy_notice, redact
 from app.services.thread_service import ThreadService
 from app.utils.errors import AnswerError, PersistenceUnavailableError
+from app.utils.turn import use_turn
 
+# an option of a plan version ("approve:<id>")
+_DECISION = re.compile(r"^(?:approve|edit|reject|keep):(?P<approval>[0-9a-f-]{36})$")
+# option values the agent itself made (a decision on a plan version, a platform id): ids hold digits that can look like a personal
+# number, so a value that is exactly one of these is left as it is
+_OWN_VALUE = re.compile(r"(?:(?:approve|edit|reject|keep):[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{24})")
 _UNAVAILABLE = "The agent database cannot be reached. Check AGENT_MONGO_URI and that MongoDB is running."
 
 
@@ -30,11 +38,13 @@ class AgentService:
         thread_service: ThreadService | None = None,
         message_repository: MessageRepository | None = None,
         run_repository: RunRepository | None = None,
+        approval_service: ApprovalService | None = None,
     ) -> None:
         self.graph = graph
         self._thread_service = thread_service
         self._message_repository = message_repository
         self._run_repository = run_repository
+        self._approval_service = approval_service
 
     # the repositories connect to the database, so they are made on first use, not when the module is imported
     @property
@@ -54,6 +64,12 @@ class AgentService:
         if self._run_repository is None:
             self._run_repository = RunRepository()
         return self._run_repository
+
+    @property
+    def approvals(self) -> ApprovalService:
+        if self._approval_service is None:
+            self._approval_service = ApprovalService()
+        return self._approval_service
 
     def invoke(
         self,
@@ -80,11 +96,11 @@ class AgentService:
             invocation_state["user_request"], removed = redact(invocation_state["user_request"])
         clean_answers: dict[str, str] = {}
         for name, value in (answers or {}).items():
-            clean_answers[name], found = redact(value)
+            clean_answers[name], found = (value, []) if _OWN_VALUE.fullmatch(value) else redact(value)
             removed += found
         safety = privacy_notice(list(dict.fromkeys(removed))) if removed else ""
         try:
-            with use_platform(platform):
+            with use_platform(platform), use_approvals(self.approvals):
                 result = self._run(thread_id, user_id, invocation_state, config, safety, clean_answers)
         except ConnectionFailure as exc:
             raise PersistenceUnavailableError(_UNAVAILABLE) from exc
@@ -101,7 +117,7 @@ class AgentService:
             state = dict(snapshot.values)
             interrupts = [i for task in snapshot.tasks for i in task.interrupts]
             if interrupts:
-                state = {**state, **self._paused_state(graph, config), "status": "needs_input", "__interrupt__": interrupts}
+                state = {**state, **self._paused_state(graph, config), "status": paused_status(interrupts), "__interrupt__": interrupts}
             state["history"] = self.message_repository.list_for_thread(thread_id)
             return state
         except ConnectionFailure as exc:
@@ -120,6 +136,12 @@ class AgentService:
     def _asked(interrupts: list[Any]) -> list[dict[str, Any]]:
         value = interrupts[0].value if interrupts else None
         return value.get("questions") or [] if isinstance(value, dict) else []
+
+    @staticmethod
+    def _asked_approval(interrupts: list[Any]) -> str | None:
+        """The approval the thread is waiting for a decision on."""
+        value = interrupts[0].value if interrupts else None
+        return (value.get("approval") or {}).get("approval_id") if isinstance(value, dict) else None
 
     @staticmethod
     def _readable(content: str, answers: dict[str, str], questions: list[dict[str, Any]]) -> str:
@@ -171,6 +193,12 @@ class AgentService:
             questions = self._asked(pending)
             if answers and not waiting:
                 raise AnswerError("This conversation is not waiting for answers: send a message.", waiting=False)
+            # a decision names the plan version it is about: one for an earlier version is refused, and nothing changes
+            current = self._asked_approval(pending)
+            for value in answers.values():
+                decided = _DECISION.match(value)
+                if decided and decided["approval"] != current:
+                    raise AnswerError("That decision is for an earlier version of the plan, or was already made.", waiting=False)
             unknown = sorted(set(answers) - {q["id"] for q in questions})
             if unknown:
                 raise AnswerError(f"These were not asked: {', '.join(unknown)}.", waiting=True)
@@ -179,12 +207,13 @@ class AgentService:
             if content or answers:
                 self.message_repository.create(thread_id, self._readable(content, answers, questions), "user")
 
-            payload: Any = Command(resume={"message": content, "answers": answers}) if waiting else invocation_state
-            result = graph.invoke(payload, config=invocation_config)
+            payload: Any = Command(resume={"message": content, "answers": answers, "turn": run_id}) if waiting else invocation_state
+            with use_turn(run_id):
+                result = graph.invoke(payload, config=invocation_config)
 
             interrupts = result.get("__interrupt__")
             if interrupts:
-                result = {**result, **self._paused_state(graph, invocation_config), "status": "needs_input"}
+                result = {**result, **self._paused_state(graph, invocation_config), "status": paused_status(interrupts)}
             if safety:
                 result = {**result, "privacy_notice": safety}
             if result.get("status"):

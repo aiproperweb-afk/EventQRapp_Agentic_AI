@@ -36,7 +36,7 @@ class AgentReply(BaseModel):
 
     thread_id: str
     status: Literal[
-        "needs_input", "plan_ready", "planning_failed", "general_query_handled", "update_event_deferred",
+        "needs_input", "awaiting_approval", "approved", "rejected", "planning_failed", "general_query_handled", "update_event_deferred",
         "manage_sessions_deferred", "max_iterations_reached", "not_permitted", "in_progress",
     ]
     reply: str
@@ -45,6 +45,7 @@ class AgentReply(BaseModel):
     questions: list[Question] = Field(default_factory=list, description="The questions to show now, with their options")
     collected: dict[str, str] = Field(default_factory=dict, description="What the user has given so far, readable")
     plan: dict[str, Any] | None = None
+    approval: dict[str, Any] | None = Field(default=None, description="The plan version being decided, or decided: approval_id, revision, status")
     error: dict[str, Any] | None = None
     restricted: list[str] = Field(default_factory=list, description="Subjects in the last message the assistant refused")
 

@@ -25,7 +25,7 @@ Agent = Annotated[AgentService, Depends(get_agent_service)]
 ThreadId = Annotated[str, Path(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9-]+$")]
 
 
-def _turn(service: AgentService, who: SignedIn, thread_id: str, request: AgentMessageRequest) -> AgentReply:
+def turn(service: AgentService, who: SignedIn, thread_id: str, request: AgentMessageRequest) -> AgentReply:
     if request.organizer_id and who.user.role != "ADMIN" and request.organizer_id != who.user.user_id:
         raise HTTPException(403, "You can only create your own events.")
     platform = BackendPlatform(who.client, who.user, request.organizer_id if who.user.role == "ADMIN" else None)
@@ -53,10 +53,10 @@ def start_thread(request: AgentMessageRequest, who: Who, service: Agent) -> Agen
     """Start a conversation with its first message."""
     if not request.message or request.answers:
         raise HTTPException(422, "Start a conversation with a message.")
-    return _turn(service, who, str(uuid4()), request)
+    return turn(service, who, str(uuid4()), request)
 
 
-def _own_state(service: AgentService, who: SignedIn, thread_id: str) -> dict:
+def own_state(service: AgentService, who: SignedIn, thread_id: str) -> dict:
     try:
         state = service.read(thread_id, who.user.user_id)
     except PersistenceUnavailableError:
@@ -69,14 +69,14 @@ def _own_state(service: AgentService, who: SignedIn, thread_id: str) -> dict:
 @router.post("/threads/{thread_id}/messages", response_model=AgentReply)
 def continue_thread(request: AgentMessageRequest, thread_id: ThreadId, who: Who, service: Agent) -> AgentReply:
     """Answer the assistant's questions, or make a new request in the same conversation."""
-    _own_state(service, who, thread_id)
-    return _turn(service, who, thread_id, request)
+    own_state(service, who, thread_id)
+    return turn(service, who, thread_id, request)
 
 
 @router.get("/threads/{thread_id}", response_model=AgentThreadView)
 def read_thread(thread_id: ThreadId, who: Who, service: Agent) -> AgentThreadView:
     """Where the conversation stands, with its messages (for reopening it)."""
-    state = _own_state(service, who, thread_id)
+    state = own_state(service, who, thread_id)
     reply = build_reply(thread_id, state)
     history = [{"role": m["role"], "content": m["content"]} for m in state.get("history", [])]
     return AgentThreadView(**reply.model_dump(), history=history)

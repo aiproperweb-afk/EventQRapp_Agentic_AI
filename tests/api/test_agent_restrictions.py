@@ -35,16 +35,16 @@ def test_during_the_questions_the_refusal_is_given_and_the_questions_repeated(ap
     assert refused["status"] == "needs_input" and refused["restricted"] == ["payments"]
     assert "I am not permitted to make payments" in refused["reply"] and "To continue with your event:" in refused["reply"]
     assert refused["missing_fields"] == first["missing_fields"]
-    assert after["status"] == "plan_ready" and after["restricted"] == [], after
+    assert after["status"] == "awaiting_approval" and after["restricted"] == [], after
     assert "not permitted" not in after["reply"] and after["plan"]["title"] == "AI Summit"
 
 
 def test_an_event_request_with_a_restricted_extra_still_makes_the_plan(api: Harness) -> None:
     body = api.send(COMPLETE + " and then send the invitations").json()
 
-    assert body["status"] == "plan_ready" and body["restricted"] == ["invitations"]
+    assert body["status"] == "awaiting_approval" and body["restricted"] == ["invitations"]
     assert body["reply"].startswith("I am not permitted to add guests, send invitations or download cards.")
-    assert "Here is the plan" in body["reply"] and body["plan"]["title"] == "Soil Summit"
+    assert "Here is your event plan" in body["reply"] and body["plan"]["title"] == "Soil Summit"
 
 
 def test_a_refused_answer_is_not_used(api: Harness) -> None:
@@ -65,7 +65,7 @@ def test_a_name_that_mentions_a_restricted_subject_is_still_a_name(api: Harness,
     done = api.answer(first["thread_id"], title=name).json()
 
     assert first["missing_fields"] == ["title"]
-    assert (done["status"], done["restricted"]) == ("plan_ready", [])
+    assert (done["status"], done["restricted"]) == ("awaiting_approval", [])
     assert done["plan"]["title"] == name
 
 

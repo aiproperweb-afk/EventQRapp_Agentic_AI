@@ -26,6 +26,10 @@ class ApprovalRepository:
         approval_type: Literal["PLAN", "PUBLISH"],
         snapshot: dict[str, Any],
         approval_id: str | None = None,
+        *,
+        user_id: str = "",
+        revision: int = 1,
+        digest: str = "",
     ) -> dict[str, Any]:
         """Create a pending approval record."""
         approval = AgentApproval(
@@ -33,6 +37,9 @@ class ApprovalRepository:
             thread_id=thread_id,
             approval_type=approval_type,
             snapshot=snapshot,
+            user_id=user_id,
+            revision=revision,
+            digest=digest,
         ).model_dump()
         self.collection.insert_one(
             {"_id": approval["approval_id"], **approval}
@@ -46,10 +53,27 @@ class ApprovalRepository:
             approval.pop("_id", None)
         return approval
 
+    def latest(self, thread_id: str) -> dict[str, Any] | None:
+        """The thread's record with the highest revision."""
+        records = list(self.collection.find({"thread_id": thread_id}).sort("revision", -1))
+        if not records:
+            return None
+        records[0].pop("_id", None)
+        return records[0]
+
+    def supersede_pending(self, thread_id: str, keep: str) -> None:
+        """Mark every undecided record of the thread, except `keep`, as replaced."""
+        for record in list(self.collection.find({"thread_id": thread_id}).sort("revision", 1)):
+            if record["approval_id"] != keep and record["status"] == "pending":
+                self.collection.update_one(
+                    {"approval_id": record["approval_id"], "status": "pending"},
+                    {"$set": {"status": "superseded", "decided_at": datetime.now(UTC)}},
+                )
+
     def decide(
         self,
         approval_id: str,
-        status: Literal["approved", "rejected"],
+        status: Literal["approved", "rejected", "superseded"],
         decider: str,
     ) -> dict[str, Any]:
         """Persist the decision metadata for an approval."""

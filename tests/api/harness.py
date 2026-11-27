@@ -5,10 +5,12 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from app.graph.graph import build_agent_graph
 from app.main import app
+from app.persistence.approval_repository import ApprovalRepository
 from app.persistence.message_repository import MessageRepository
 from app.persistence.run_repository import RunRepository
 from app.persistence.thread_repository import ThreadRepository
 from app.services.agent_service import AgentService
+from app.services.approval_service import ApprovalService
 from app.services.thread_service import ThreadService
 from tests.fake_backend import FakeBackend
 from tests.persistence.fakes import FakeCollection
@@ -30,11 +32,13 @@ class Harness:
         self.backend = FakeBackend()
         self.checkpoints = MemorySaver()
         self.threads, self.messages, self.runs, self.locks = FakeCollection(), FakeCollection(), FakeCollection(), FakeCollection()
+        self.approvals = FakeCollection()
         self.service = AgentService(
             graph=build_agent_graph(checkpointer=self.checkpoints),
             thread_service=ThreadService(ThreadRepository(self.threads)),
             message_repository=MessageRepository(self.messages),
             run_repository=RunRepository(self.runs, self.locks, lock_ttl_seconds=60),
+            approval_service=ApprovalService(ApprovalRepository(self.approvals)),
         )
         self.client = TestClient(app)
 

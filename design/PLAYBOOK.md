@@ -1,6 +1,6 @@
 ---
 title: "LGPSM Agentic AI: Implementation Playbook"
-subtitle: "Version 2.2 · 27 November 2026 · replaces the playbook of 27 October 2026"
+subtitle: "Version 2.3 · 27 November 2026 · replaces the playbook of 27 October 2026"
 ---
 
 # How to use it
@@ -21,8 +21,8 @@ subtitle: "Version 2.2 · 27 November 2026 · replaces the playbook of 27 Octobe
 | 5 | EventPlan and planning subgraph | Done (current business rules) |
 | 6 | Connect: sign-in, API, platform reads, restrictions | Done |
 | 7 | Validation and sessions | Done |
-| 8 | Plan approval | Next |
-| 9 | Write tools | |
+| 8 | Plan approval | Done |
+| 9 | Write tools | Next |
 | 10 | Execution and verification | |
 | 11 | Chat in web and app | |
 | 12 | Hardening | |
@@ -43,9 +43,9 @@ Dropped from version 1: ticket tiers and the ticket worker, the capacity require
 - Keep the notebooks drawing from the real graphs and running; update README and `.env.example`.
 - Do not commit. End with changed files, test results, limits and open questions.
 
-# Done: phases 1–7
+# Done: phases 1–8
 
-Root graph (conversation, then planning); MongoDB checkpoints and agent records with expiring per-thread locks; intent and extraction with grounding and a rule-based fallback; questions with options for every detail still missing, unclear or unusable (title, category, date, start and end, location, host, contact number, invitation type, RSVP, food preference, sessions, guest count, description), answered by id or in free text; a typed EventPlan with sources, notes and the price estimate. Phase 6 added the agent HTTP API with sign-in through the backend, read tools, category and organizer matching, the administrator's switches and price, and the restrictions: redaction, refusals with steps, and a fixed list of allowed calls. Phase 7 added the validation rules (architecture 4.1), the return from planning to the questions, the entry-session confirmation and suggested sessions. Checks: `pytest` (with `AGENT_TEST_BACKEND_DIR` for the real-backend contract tests, which also create each planned event on a local backend), `ruff check app tests`, the seven notebooks.
+Root graph (conversation, then planning); MongoDB checkpoints and agent records with expiring per-thread locks; intent and extraction with grounding and a rule-based fallback; questions with options for every detail still missing, unclear or unusable (title, category, date, start and end, location, host, contact number, invitation type, RSVP, food preference, sessions, guest count, description), answered by id or in free text; a typed EventPlan with sources, notes and the price estimate. Phase 6 added the agent HTTP API with sign-in through the backend, read tools, category and organizer matching, the administrator's switches and price, and the restrictions: redaction, refusals with steps, and a fixed list of allowed calls. Phase 7 added the validation rules (architecture 4.1), the return from planning to the questions, the entry-session confirmation and suggested sessions. Phase 8 added the review subgraph and the approvals route (architecture 7). Checks: `pytest` (with `AGENT_TEST_BACKEND_DIR` for the real-backend contract tests, which also create each approved plan on a local backend), `ruff check app tests`, the eight notebooks.
 
 # Phase 6: Connect (sign-in, API, platform reads)
 
@@ -98,7 +98,7 @@ Root graph (conversation, then planning); MongoDB checkpoints and agent records 
 
 **Prompt**
 
-> Implement phase 9: `create_event`, `create_session`, `get_event`, `get_sessions` in `app/tools/custom/`, with payloads matching the backend validators exactly (see `createEventSchema` and `createSessionSchema`; session times as UTC ISO strings; administrators send `organizerId`). Send a stable `Idempotency-Key` for the event. Session creation has no idempotency: read existing sessions and match by name and time before creating, and propose backend support. Before writing, run `check_requirements` again and refuse a plan whose category is unresolved. Send session times as UTC ending in `Z`. Normalise errors (retryable or not); never retry 4xx. Add exactly these calls to the allowed list. Contract tests for success, refusal, timeout, malformed reply and repeats. No ticket, invitation, payment, invitee, account, cancel or delete tools. Stop after phase 9.
+> Implement phase 9: `create_event`, `create_session`, `get_event`, `get_sessions` in `app/tools/custom/`, with payloads matching the backend validators exactly (see `createEventSchema` and `createSessionSchema`; session times as UTC ISO strings; administrators send `organizerId`). Send a stable `Idempotency-Key` for the event. Session creation has no idempotency: read existing sessions and match by name and time before creating, and propose backend support. Every write calls `require_approval` first and sends only the snapshot it returns. Send session times as UTC ending in `Z`. Normalise errors (retryable or not); never retry 4xx. Add exactly these calls to the allowed list. Contract tests for success, refusal, timeout, malformed reply and repeats. No ticket, invitation, payment, invitee, account, cancel or delete tools. Stop after phase 9.
 
 # Phase 10: Execution and verification
 

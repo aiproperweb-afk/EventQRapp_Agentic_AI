@@ -23,6 +23,7 @@ NOTEBOOKS = (
     ("phase5_planning.ipynb", "Phase 5: planning subgraph"),
     ("phase6_connect.ipynb", "Phase 6: sign-in, platform reads and restrictions"),
     ("phase7_validation.ipynb", "Phase 7: validation and suggested sessions"),
+    ("phase8_review.ipynb", "Phase 8: plan approval"),
 )
 
 
@@ -55,10 +56,12 @@ def memory_service(checkpointer: Any = None, like: Any = None) -> Any:
     from langgraph.checkpoint.memory import MemorySaver
 
     from app.graph.graph import build_agent_graph
+    from app.persistence.approval_repository import ApprovalRepository
     from app.persistence.message_repository import MessageRepository
     from app.persistence.run_repository import RunRepository
     from app.persistence.thread_repository import ThreadRepository
     from app.services.agent_service import AgentService
+    from app.services.approval_service import ApprovalService
     from app.services.thread_service import ThreadService
     from tests.persistence.fakes import FakeCollection
 
@@ -67,6 +70,7 @@ def memory_service(checkpointer: Any = None, like: Any = None) -> Any:
         thread_service=like.thread_service if like else ThreadService(ThreadRepository(FakeCollection())),
         message_repository=like.message_repository if like else MessageRepository(FakeCollection()),
         run_repository=like.run_repository if like else RunRepository(FakeCollection(), FakeCollection()),
+        approval_service=like.approvals if like else ApprovalService(ApprovalRepository(FakeCollection())),
     )
 
 
@@ -100,11 +104,18 @@ def turn(service: Any, thread_id: str, text: str = "", platform: Any = None, **a
     if reply.status == "needs_input":
         show_questions(reply)
     else:
+        # (a plan waiting for a decision is shown by its summary, which ends with the question)
         print("agent  > " + reply.reply.replace("\n", "\n         "))
-    if result.get("event_plan"):
+    if reply.status == "approved":
         show_plan(result["event_plan"])
     print()
     return result
+
+
+def option(result: dict[str, Any], label: str) -> str:
+    """The value of the option shown with this label: what a button sends."""
+    questions = result["__interrupt__"][0].value["questions"]
+    return next(o["value"] for q in questions for o in q["options"] if o["label"] == label)
 
 
 def show_questions(reply: Any) -> None:
@@ -136,12 +147,15 @@ def chat(service: Any = None, platform: Any = None, ask: Any = input) -> dict[st
     while message or answers:
         result = service.invoke({"thread_id": thread, "user_id": user, "user_request": message}, platform=platform, answers=answers or None)
         reply = build_reply(thread, result)
-        if reply.status != "needs_input":
+        deciding = reply.status == "awaiting_approval"
+        if reply.status != "needs_input" and not deciding:
             print("\n" + reply.reply)
             if reply.plan:
                 show_plan(reply.plan)
             break
-        if reply.restricted:
+        if deciding:
+            print("\n" + reply.reply)
+        elif reply.restricted:
             print("\n" + reply.reply.split("To continue with your event:")[0].strip())
         if reply.collected:
             print("\nSo far I have: " + "; ".join(f"{k}: {v}" for k, v in reply.collected.items()))

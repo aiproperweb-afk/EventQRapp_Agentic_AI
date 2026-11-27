@@ -13,11 +13,14 @@ from pymongo import MongoClient
 from pymongo.database import Database
 
 from app.graph.graph import build_agent_graph
+from app.graph.review import nodes as review
+from app.persistence.approval_repository import ApprovalRepository
 from app.persistence.indexes import ensure_indexes
 from app.persistence.message_repository import MessageRepository
 from app.persistence.run_repository import RunRepository, ThreadRunConflictError
 from app.persistence.thread_repository import ThreadRepository
 from app.services.agent_service import AgentService
+from app.services.approval_service import ApprovalService
 from app.services.thread_service import ThreadService
 
 URI = os.environ.get("AGENT_TEST_MONGO_URI")
@@ -43,6 +46,7 @@ def service_for(database: Database) -> AgentService:
         thread_service=ThreadService(ThreadRepository(database["agent_threads"])),
         message_repository=MessageRepository(database["agent_messages"]),
         run_repository=RunRepository(database["agent_runs"], database["agent_run_locks"], lock_ttl_seconds=60),
+        approval_service=ApprovalService(ApprovalRepository(database["agent_approvals"])),
     )
 
 
@@ -61,10 +65,41 @@ def test_a_clarification_resumes_after_a_restart(database: Database) -> None:
 
     assert first["__interrupt__"]
     assert not {"date", "location", "host_name", "contact_number", "expected_guests"} & set(second["__interrupt__"][0].value["missing_fields"])
-    assert fourth["status"] == "plan_ready"
+    assert fourth["status"] == "awaiting_approval"
     assert fourth["event_plan"]["billing"]["expected_guests"] == 300
+    # the decision, too, is taken after a restart
+    option = fourth["__interrupt__"][0].value["questions"][0]["options"][0]["value"]
+    fifth = service_for(database).invoke({"thread_id": "t", "user_id": "u"}, answers={"approval": option})
+
+    assert fifth["status"] == "approved"
+    record = database["agent_approvals"].find_one({"approval_id": option.split(":")[1]})
+    assert (record["status"], record["decider"], record["snapshot"]) == ("approved", "u", fourth["event_plan"])
     statuses = [r["status"] for r in database["agent_runs"].find().sort("created_at", 1)]
     assert statuses[-1] == "completed" and set(statuses[:-1]) == {"waiting"}
+
+
+def test_a_failed_approval_is_never_applied_later(database: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The database checkpointer resumes a failed turn where it stopped: the old decision must not be acted on."""
+    user = {"user_id": "u"}
+    request = (
+        "Create a Conference called Soil Summit in Pune on 2031-03-02 from 10am to 5pm, hosted by Soil Trust, contact 9876543210, "
+        "digital invitations, no RSVP, no food preference, one session, no description, 10 guests"
+    )
+    first = service_for(database).invoke({"thread_id": "t", **user, "user_request": request})
+    approve = first["__interrupt__"][0].value["questions"][0]["options"][0]["value"]
+    real = review.read_platform
+
+    def stops(state: dict) -> dict:
+        monkeypatch.setattr(review, "read_platform", real)
+        raise RuntimeError("stopped while approving")
+
+    monkeypatch.setattr(review, "read_platform", stops)
+    with pytest.raises(RuntimeError):
+        service_for(database).invoke({"thread_id": "t", **user}, answers={"approval": approve})
+    second = service_for(database).invoke({"thread_id": "t", **user, "user_request": "change the venue to Mumbai"})
+
+    assert second["status"] == "awaiting_approval" and second["event_plan"]["location"] == {"name": "Mumbai"}
+    assert [r["status"] for r in database["agent_approvals"].find().sort("revision", 1)] == ["superseded", "pending"]
 
 
 def test_the_thread_lock_holds_in_the_database(database: Database) -> None:

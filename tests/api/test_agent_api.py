@@ -40,7 +40,7 @@ def test_a_complete_request_gives_a_plan_with_platform_ids_and_price(api: Harnes
 
     assert reply.status_code == 201
     body = reply.json()
-    assert body["status"] == "plan_ready"
+    assert body["status"] == "awaiting_approval"
     plan = body["plan"]
     assert plan["category"] == {"name": "Corporate", "category_id": CORPORATE, "subcategory": "Conference", "subcategory_id": "661000000000000000000001", "status": "resolved"}
     assert plan["organizer"] == {"organizer_id": ORGANIZER_ID, "name": None}
@@ -64,7 +64,7 @@ def test_the_category_and_its_kind_are_asked_from_the_list(api: Harness) -> None
     assert "I could not match 'Hackathon'." in first["questions"][0]["text"]
     assert values(first, "category") == ["Corporate", "Social", "Charity"]
     assert second["missing_fields"] == ["subcategory"] and values(second, "subcategory") == ["Wedding", "Meetup"]
-    assert third["status"] == "plan_ready"
+    assert third["status"] == "awaiting_approval"
     assert (third["plan"]["category"]["category_id"], third["plan"]["category"]["subcategory"]) == (SOCIAL, "Meetup")
 
 
@@ -73,7 +73,7 @@ def test_a_category_without_kinds_needs_no_second_question(api: Harness) -> None
     second = api.send("Charity", thread=first["thread_id"]).json()
 
     assert first["missing_fields"] == ["category"]
-    assert second["status"] == "plan_ready" and second["plan"]["category"]["category_id"] == CHARITY
+    assert second["status"] == "awaiting_approval" and second["plan"]["category"]["category_id"] == CHARITY
 
 
 def test_without_the_category_list_the_plan_says_it_is_unmatched(api: Harness) -> None:
@@ -90,7 +90,7 @@ def test_rsvp_switched_off_by_the_administrator_is_not_offered(api: Harness) -> 
 
     body = api.send(f"{WHO_AND_WHERE}, {HOW}, with RSVP").json()
 
-    assert body["status"] == "plan_ready"
+    assert body["status"] == "awaiting_approval"
     assert body["plan"]["rsvp"] == {"enabled": False, "last_date": None}
     assert body["plan"]["provenance"]["rsvp"] == "platform"
     assert any("switched off by the administrator" in a for a in body["plan"]["notes"])
@@ -101,7 +101,7 @@ def test_what_the_administrator_switched_off_is_never_asked(api: Harness) -> Non
 
     body = api.send(f"{WHO_AND_WHERE}, from 10am to 5pm, digital invitations, one session, no description").json()
 
-    assert body["status"] == "plan_ready"
+    assert body["status"] == "awaiting_approval"
     assert not body["plan"]["food_preference"]["enabled"]
 
 
@@ -126,7 +126,7 @@ def test_an_administrator_is_asked_whose_event_it_is_first(api: Harness) -> None
     assert second["missing_fields"] == ["organizer"] and values(second, "organizer") == [OTHER_ID]
     assert "organizer" not in confirmed["missing_fields"]
     assert not {"date", "location", "host_name", "contact_number", "expected_guests"} & set(third["missing_fields"])
-    assert done["status"] == "plan_ready", done
+    assert done["status"] == "awaiting_approval", done
     assert done["plan"]["organizer"] == {"organizer_id": OTHER_ID, "name": "Bimal Other"}
     assert (done["plan"]["billing"]["rate_per_invitee"], done["plan"]["billing"]["rate_source"]) == ("2", "organizer_rate")
 
@@ -223,7 +223,7 @@ def test_a_found_organizer_stays_found_through_later_questions(api: Harness) -> 
     third = api.answer(first["thread_id"], "admin-token", subcategory="Meetup").json()
 
     assert (first["missing_fields"], second["missing_fields"]) == (["category"], ["subcategory"])
-    assert third["status"] == "plan_ready", third
+    assert third["status"] == "awaiting_approval", third
     assert third["plan"]["organizer"] == {"organizer_id": ORGANIZER_ID, "name": "Soil Trust"}
 
 
@@ -240,7 +240,7 @@ def test_an_option_written_with_its_parent_settles_an_ambiguous_kind(api: Harnes
     done = api.answer(first["thread_id"], category="Family > Wedding").json()
 
     assert values(first, "category") == ["Social > Wedding", "Family > Wedding"]
-    assert done["status"] == "plan_ready", done
+    assert done["status"] == "awaiting_approval", done
     assert done["plan"]["category"]["name"] == "Family"
 
 
@@ -252,7 +252,7 @@ def test_a_turn_that_fails_halfway_loses_nothing(api: Harness) -> None:
     again = api.send("hosted by Soil Trust, contact 9876543210", thread=first["thread_id"]).json()
 
     assert failed.status_code == 401
-    assert again["status"] == "plan_ready", again
+    assert again["status"] == "awaiting_approval", again
     assert (again["plan"]["title"], again["plan"]["host"]["name"]) == ("Soil Summit", "Soil Trust")
 
 
@@ -269,7 +269,7 @@ def test_questions_come_with_options_from_the_signed_in_account(api: Harness) ->
     assert body["collected"]["Event name"] == "Soil Summit" and "Host" not in body["collected"]
 
     done = api.answer(body["thread_id"], host_name="Soil Trust", contact_number="9876543210").json()
-    assert done["status"] == "plan_ready"
+    assert done["status"] == "awaiting_approval"
     assert api.read(body["thread_id"]).json()["history"][-2]["content"] == "Host: Soil Trust\nContact: 9876543210 (my number)"
 
 
@@ -290,7 +290,7 @@ def test_a_whole_event_can_be_made_by_answering(api: Harness) -> None:
     body = api.answer(first["thread_id"], title="Soil Summit", category="Charity", date="2031-03-02", start_time="10:00").json()
     done = api.finish(body)
 
-    assert done["status"] == "plan_ready", done
+    assert done["status"] == "awaiting_approval", done
     assert done["plan"]["sessions"][0]["title"] == "Entry Session"
 
 
@@ -305,8 +305,11 @@ def test_answers_that_were_not_asked_are_refused_and_change_nothing(api: Harness
 
 
 def test_answers_need_a_waiting_conversation(api: Harness) -> None:
-    done = api.send(COMPLETE).json()
+    shown = api.send(COMPLETE).json()
+    assert api.answer(shown["thread_id"], title="Other").status_code == 422  # only the decision is asked
+    done = api.answer(shown["thread_id"], approval=shown["questions"][0]["options"][0]["value"]).json()
 
+    assert done["status"] == "approved"
     assert api.answer(done["thread_id"], title="Other").status_code == 409
 
 

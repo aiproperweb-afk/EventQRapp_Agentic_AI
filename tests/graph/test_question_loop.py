@@ -65,7 +65,7 @@ def test_a_problem_is_asked_with_its_reason_and_then_solved(api: Harness, messag
 
     done = api.answer(first["thread_id"], **{field: answer}).json()
 
-    assert done["status"] == "plan_ready", done
+    assert done["status"] == "awaiting_approval", done
 
 
 def test_two_sessions_with_one_name_are_asked_again(api: Harness) -> None:
@@ -74,7 +74,7 @@ def test_two_sessions_with_one_name_are_asked_again(api: Harness) -> None:
     done = api.answer(first["thread_id"], sessions="Talk 10am-11am; Panel 11am-12pm").json()
 
     assert ids(again) == ["sessions"] and "own name" in question(again, "sessions")["text"]
-    assert done["status"] == "plan_ready"
+    assert done["status"] == "awaiting_approval"
 
 
 def test_a_session_name_too_long_is_asked_not_cut(api: Harness) -> None:
@@ -101,7 +101,7 @@ def test_the_entry_session_is_the_users_choice(api: Harness, choice: str, order:
 
     done = api.answer(first["thread_id"], session_order=choice).json()
 
-    assert done["status"] == "plan_ready", done
+    assert done["status"] == "awaiting_approval", done
     assert [s["title"] for s in done["plan"]["sessions"]] == order
     assert any(f"'{order[0]}' is the entry session" in note for note in done["plan"]["notes"])
 
@@ -118,7 +118,7 @@ def test_an_unclear_order_reply_keeps_the_sessions(api: Harness) -> None:
 def test_a_new_session_list_has_its_order_checked_again(api: Harness) -> None:
     first = api.send(f"{WHAT}, digital invitations, no RSVP, no food preference. Sessions: Workshop 2pm-3pm; Keynote 10am-11am").json()
     kept = api.answer(first["thread_id"], session_order="LISTED", description="NONE").json()
-    assert kept["status"] == "plan_ready"
+    assert kept["status"] == "awaiting_approval"
 
     other = api.send(f"{WHAT}, {REST}. Sessions: Dinner 4pm-5pm; Lunch 1pm-2pm").json()
     assert ids(other) == ["session_order"]
@@ -137,7 +137,7 @@ def test_a_type_switched_off_meanwhile_is_asked_again(api: Harness) -> None:
     assert "Corporate" not in options(asked, "category") and asked["plan"] is None
 
     done = api.answer(first["thread_id"], category="Charity").json()
-    assert done["status"] == "plan_ready" and done["plan"]["category"]["name"] == "Charity"
+    assert done["status"] == "awaiting_approval" and done["plan"]["category"]["name"] == "Charity"
 
 
 def test_an_organizer_deactivated_meanwhile_is_asked_again(api: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -178,7 +178,7 @@ def test_what_planning_finds_is_asked_with_its_reason(api: Harness, monkeypatch:
 
     done = api.answer(asked["thread_id"], location="Mumbai").json()
 
-    assert done["status"] == "plan_ready" and done["plan"]["location"]["name"] == "Mumbai"
+    assert done["status"] == "awaiting_approval" and done["plan"]["location"]["name"] == "Mumbai"
     trace = [step for run in api.runs.documents.values() for step in run.get("node_trace") or []]
     assert trace.count("take_back") == 1 and trace.count("validate_requirements") == 2
 
@@ -211,7 +211,7 @@ def test_a_turn_that_fails_during_a_correction_can_be_sent_again(api: Harness, m
     again = api.send("please carry on", thread=thread_ids[0])
 
     assert failed.status_code == 401
-    assert again.status_code == 200 and again.json()["status"] == "plan_ready", again.json()
+    assert again.status_code == 200 and again.json()["status"] == "awaiting_approval", again.json()
     assert again.json()["plan"]["title"] == "Soil Summit"  # what was said before the failure is kept
     last = max(api.runs.documents.values(), key=lambda run: run["created_at"])
     assert "load_thread" in last["node_trace"] and "take_back" not in last["node_trace"]
@@ -226,7 +226,7 @@ def test_a_sign_in_that_expires_while_planning_loses_nothing(api: Harness) -> No
     again = api.send("please carry on", thread=first["thread_id"])
 
     assert failed.status_code == 401
-    assert again.status_code == 200 and again.json()["status"] == "plan_ready", again.json()
+    assert again.status_code == 200 and again.json()["status"] == "awaiting_approval", again.json()
     assert again.json()["plan"]["title"] == "Soil Summit"
 
 
@@ -256,7 +256,7 @@ def test_suggested_sessions_are_shown_and_used_only_when_accepted(api: Harness, 
 
     done = api.answer(first["thread_id"], sessions_confirm="USE").json()
 
-    assert done["status"] == "plan_ready", done
+    assert done["status"] == "awaiting_approval", done
     assert [s["title"] for s in done["plan"]["sessions"]] == ["Opening", "Field practice", "Closing"]
     assert done["plan"]["sessions"][0]["start"].startswith("2031-03-02T10:00")
     assert done["plan"]["sessions"][-1]["end"].startswith("2031-03-02T17:00")
@@ -271,7 +271,7 @@ def test_a_typed_yes_accepts_the_suggestion(api: Harness, offline_model: MagicMo
 
     done = api.send(reply, thread=first["thread_id"]).json()
 
-    assert done["status"] == "plan_ready", done
+    assert done["status"] == "awaiting_approval", done
     assert len(done["plan"]["sessions"]) == 3
 
 
@@ -294,7 +294,7 @@ def test_a_typed_list_replaces_the_suggestion(api: Harness, offline_model: Magic
 
     done = api.answer(first["thread_id"], sessions_confirm="Keynote 10am-11am; Panel 11am-12pm").json()
 
-    assert done["status"] == "plan_ready", done
+    assert done["status"] == "awaiting_approval", done
     assert [s["title"] for s in done["plan"]["sessions"]] == ["Keynote", "Panel"]
 
 

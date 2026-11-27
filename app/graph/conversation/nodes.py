@@ -62,14 +62,14 @@ MAX_QUESTION_ROUNDS = 30
 # a reply the model gets wrong is asked for once more, then the rules take over
 MODEL_ATTEMPTS = 2
 # a run that ended in one of these has finished: the next request on the thread starts a new set of requirements
-FINISHED_STATUSES = ("ready_for_planning", "plan_ready", "planning_failed", "max_iterations_reached")
+FINISHED_STATUSES = ("ready_for_planning", "plan_ready", "approved", "rejected", "planning_failed", "max_iterations_reached")
 # the status of a thread whose last turn stopped before a plan came out
 UNFINISHED = "unfinished"
 UNCLEAR_REPLY = "I could not tell which question that answers. Please answer each question below."
 # typed answers to these are names and texts, which may mention anything
 _FREE_TEXT = frozenset({"title", "location", "host_name", "food_options", "sessions", "sessions_confirm", "description", "description_confirm"})
 # the start of something asked of the assistant, as opposed to a name or a description
-_REQUEST_LIKE = re.compile(
+REQUEST_LIKE = re.compile(
     r"^\W*(?:please\s+)?(?:how|what|why|when|where|who|can|could|will|would|show|send|resend|change|reset|pay|cancel|delete|remove|give|tell|share|list|"
     r"download|export|add|upload|make|update|edit|check|scan|e-?mail|mail|whatsapp|invite|refund|charge|enable|disable|deactivate|forgot|"
     r"i\s+(?:want|need|forgot)|also|my\s+(?:password|card|bank|bill|payment))\b|\?\s*$",
@@ -188,7 +188,7 @@ def check_policy(state: EventAgentState) -> dict[str, Any]:
         value = answers.get(question["id"])
         if value is None or match_option(question, value, by_number=False):
             continue
-        if question["id"] in _FREE_TEXT and not _REQUEST_LIKE.search(value):
+        if question["id"] in _FREE_TEXT and not REQUEST_LIKE.search(value):
             continue
         topics = screen(value).keys
         if topics:
@@ -197,7 +197,7 @@ def check_policy(state: EventAgentState) -> dict[str, Any]:
 
     found = screen(text)
     # a message that is plainly the one text asked for ("Password Security Workshop") is that text, not a request
-    names_something = answering and len(pending) == 1 and pending[0]["id"] in _FREE_TEXT and not _REQUEST_LIKE.search(text)
+    names_something = answering and len(pending) == 1 and pending[0]["id"] in _FREE_TEXT and not REQUEST_LIKE.search(text)
     if found.topics and not names_something:
         refused += found.keys
         text = found.remainder
@@ -385,6 +385,8 @@ def extract_requirements(state: EventAgentState) -> dict[str, Any]:
 def match_platform(state: EventAgentState) -> dict[str, Any]:
     """Match the category to the platform's list and, for an administrator, find the organizer the event is for."""
     text = (state.get("user_request") or "") if state.get("missing_fields") else _latest_user_text(state)
+    if state.get("validation"):  # handed back by planning or review: no message is read again
+        text = ""
     requirements, problems = match_platform_details(state.get("requirements") or {}, current_platform(), text)
     return {"requirements": requirements, "platform_problems": problems, "node_trace": ["match_platform"]}
 

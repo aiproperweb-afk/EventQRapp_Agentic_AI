@@ -25,11 +25,15 @@ from app.api.deps import get_agent_service
 from app.core.config import get_settings
 from app.graph.graph import build_agent_graph
 from app.graph.planning.validation import requirement_problems
+from app.graph.review.approvals import require_approval
 from app.main import app
+from app.persistence.approval_repository import ApprovalRepository
 from app.persistence.message_repository import MessageRepository
 from app.persistence.run_repository import RunRepository
 from app.persistence.thread_repository import ThreadRepository
 from app.services.agent_service import AgentService
+from app.services.approval_service import ApprovalService
+from app.services.platform import BackendPlatform
 from app.services.thread_service import ThreadService
 from app.tools.custom.backend import BackendClient, BackendError
 from app.tools.custom.billing import get_price
@@ -112,6 +116,7 @@ def memory_service() -> AgentService:
         _SERVICE.append(AgentService(
             graph=build_agent_graph(checkpointer=MemorySaver()), thread_service=ThreadService(ThreadRepository(FakeCollection())),
             message_repository=MessageRepository(FakeCollection()), run_repository=RunRepository(FakeCollection(), FakeCollection()),
+            approval_service=ApprovalService(ApprovalRepository(FakeCollection())),
         ))
     return _SERVICE[0]
 
@@ -139,7 +144,7 @@ def test_the_agent_api_end_to_end(backend: dict, monkeypatch: pytest.MonkeyPatch
         assert partly["missing_fields"] == ["organizer"]
         assert [option["value"] for option in partly["questions"][0]["options"]] == [backend["organizerId"]]
 
-        assert own["status"] == for_them["status"] == "plan_ready"
+        assert own["status"] == for_them["status"] == "awaiting_approval"
         assert own["plan"]["category"]["category_id"] == backend["corporateId"]
         assert for_them["plan"]["organizer"] == {"organizer_id": backend["organizerId"], "name": "Soil Trust"}
         for plan in (own["plan"], for_them["plan"]):
@@ -164,7 +169,7 @@ def test_the_agent_api_end_to_end(backend: dict, monkeypatch: pytest.MonkeyPatch
             asked = api.post(
                 f"/api/agent/threads/{thread}/messages", json={"answers": reply}, headers={"Authorization": f"Bearer {backend['tokens']['organizer']}"}
             ).json()
-        assert asked["status"] == "plan_ready", asked
+        assert asked["status"] == "awaiting_approval", asked
         assert offered["category"] == ["Corporate", "Social"]
         assert offered["host_name"] == ["Soil Trust", "Asha Organizer"] and offered["contact_number"] == ["9876500000"]
         assert asked["plan"]["host"] == {"name": "Soil Trust", "contact_number": "9876500000"}
@@ -223,7 +228,7 @@ ACCEPTED = {
 }
 
 
-def test_the_real_backend_accepts_every_ready_plan(backend: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_real_backend_accepts_every_approved_plan(backend: dict, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_settings(), "lgpsm_backend_base_url", backend["url"])
     app.dependency_overrides[get_agent_service] = memory_service
     api = TestClient(app)
@@ -239,8 +244,17 @@ def test_the_real_backend_accepts_every_ready_plan(backend: dict, monkeypatch: p
                 for q in body["questions"]:
                     reply[q["id"]] = answers.get(q["id"]) or q["options"][0]["value"]
                 body = api.post(f"/api/agent/threads/{body['thread_id']}/messages", json={"answers": reply}, headers=headers).json()
-            assert body["status"] == "plan_ready", (case, body)
-            plan = body["plan"]
+            assert body["status"] == "awaiting_approval", (case, body)
+            approval = body["approval"]["approval_id"]
+            decided = api.post(f"/api/agent/approvals/{approval}", json={"decision": "approve"}, headers=headers).json()
+            assert decided["status"] == "approved", (case, decided)
+            # what a write tool would be given: the approved snapshot, checked again against the real platform
+            client = client_for(backend, "organizer")
+            plan = require_approval(
+                memory_service().approvals, approval_id=approval, thread_id=body["thread_id"], user_id=backend["organizerId"],
+                platform=BackendPlatform(client, get_current_user(client)), now=datetime.now(ZoneInfo("Asia/Kolkata")),
+            )
+            assert plan == decided["plan"]
             assert plan["category"]["status"] == "resolved", case
 
             created = post(backend, "organizer", "/api/v1/events", create_payload(plan))

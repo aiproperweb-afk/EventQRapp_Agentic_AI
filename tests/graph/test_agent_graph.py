@@ -6,10 +6,12 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from app.graph.graph import build_agent_graph
 from app.graph.state import EventAgentState, merge_worker_results
+from app.persistence.approval_repository import ApprovalRepository
 from app.persistence.message_repository import MessageRepository
 from app.persistence.run_repository import RunRepository
 from app.persistence.thread_repository import ThreadRepository
 from app.services.agent_service import AgentService
+from app.services.approval_service import ApprovalService
 from app.services.thread_service import ThreadService
 from tests.persistence.fakes import FakeCollection
 
@@ -23,6 +25,7 @@ def make_service() -> AgentService:
         thread_service=ThreadService(ThreadRepository(FakeCollection())),
         message_repository=MessageRepository(FakeCollection()),
         run_repository=RunRepository(FakeCollection(), FakeCollection(), lock_ttl_seconds=60),
+        approval_service=ApprovalService(ApprovalRepository(FakeCollection())),
     )
 
 
@@ -60,12 +63,12 @@ def test_root_agent_graph_compiles_with_both_subgraphs() -> None:
 def test_complete_request_goes_through_conversation_and_planning() -> None:
     result = turn(make_service(), COMPLETE)
 
-    assert result["status"] == "plan_ready"
+    assert result["status"] == "awaiting_approval"
     assert result["event_plan"]["title"] == "PyCon India"
     assert result["node_trace"] == [
         "load_thread", "check_policy", "detect_intent", "extract_requirements", "match_platform", "suggest_description", "suggest_sessions",
         "completeness_check", "planning_placeholder", "receive_requirements", "read_platform", "validate_requirements", "draft_plan",
-        "validate_plan",
+        "validate_plan", "open_approval",
     ]
 
 
@@ -80,13 +83,13 @@ def test_clarification_pauses_then_the_next_message_continues_the_same_workflow(
     # a paused turn still says where it stands
     assert (first["status"], first["intent"], first["requirements"]["location"]) == ("needs_input", "CREATE_EVENT", "Goa")
     assert runs(service)[0]["node_trace"][-1] == "completeness_check"
-    assert second["status"] == "plan_ready"
+    assert second["status"] == "awaiting_approval"
     assert second["event_plan"]["location"] == {"name": "Goa"}
     # one workflow: it did not start over, and no step is recorded twice by the subgraph hand-over
     assert second["node_trace"].count("load_thread") == 1
     assert second["node_trace"].count("detect_intent") == 1
-    assert [r["status"] for r in runs(service)] == ["waiting", "completed"]
-    assert runs(service)[1]["node_trace"][-1] == "validate_plan"
+    assert [r["status"] for r in runs(service)] == ["waiting", "waiting"]  # now waiting for the decision on the plan
+    assert runs(service)[1]["node_trace"][-1] == "open_approval"
     # each run records only its own steps
     assert runs(service)[1]["node_trace"][0] == "ask_user" and "detect_intent" not in runs(service)[1]["node_trace"]
     assert [m["role"] for m in service.message_repository.list_for_thread("thread-1")] == ["user", "assistant", "user", "assistant"]
@@ -96,6 +99,8 @@ def test_errors_are_recorded_once_and_a_new_request_starts_fresh() -> None:
     service = make_service()
 
     first = turn(service, COMPLETE)
+    reject = first["__interrupt__"][0].value["questions"][0]["options"][2]["value"]
+    assert service.invoke({"thread_id": "thread-1", "user_id": "user-1"}, answers={"approval": reject})["status"] == "rejected"
     second = turn(service, f"Plan a Workshop called Soil Day in Pune on 2031-03-02 for 20 guests, hosted by Soil Trust, contact 9000000001, {HOW}, no description")
 
     # the offline model fails twice for the requirements in each run
