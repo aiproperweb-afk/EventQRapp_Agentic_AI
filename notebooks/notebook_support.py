@@ -24,6 +24,7 @@ NOTEBOOKS = (
     ("phase6_connect.ipynb", "Phase 6: sign-in, platform reads and restrictions"),
     ("phase7_validation.ipynb", "Phase 7: validation and suggested sessions"),
     ("phase8_review.ipynb", "Phase 8: plan approval"),
+    ("phase9_write_tools.ipynb", "Phase 9: write tools"),
 )
 
 

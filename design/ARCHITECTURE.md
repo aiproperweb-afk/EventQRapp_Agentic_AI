@@ -1,6 +1,6 @@
 ---
 title: "Event Creation Agent: Architecture"
-subtitle: "Version 2.3 · 27 November 2026 · replaces version 1.0"
+subtitle: "Version 2.4 · 1 December 2026 · replaces version 1.0"
 ---
 
 # 1. What changed since version 1
@@ -80,7 +80,7 @@ How this is enforced, in order:
 
 1. **Redaction.** Card numbers, passwords, codes, PINs, Aadhaar, PAN, bank and UPI details, tokens and keys are removed from a message before it is stored, checkpointed or shown to the model, and the user is told.
 2. **Rules before the model.** Every message and every answer is screened. A refused part is cut from the message; a refused answer is not read and the question is repeated. A typed name or description that merely mentions such a word stays a name.
-3. **No tool, no action.** The backend client has a fixed list of allowed reads (section 6) and refuses any other call before sending it.
+3. **No tool, no action.** The backend client has a fixed list of allowed calls, reads and two creations (section 6), and refuses any other before sending it.
 4. **Fixed replies.** All text shown to the user is written by code. The model only reads requirements and, when asked, suggests an event description or session names, which are checked and must be accepted.
 
 The rules read English. A request they miss still cannot be carried out (points 3 and 4); the user then gets the general answer that states the limits. Mentioning a ticket price while describing an event is noted in the plan.
@@ -105,7 +105,7 @@ The rules read English. A request they miss still cannot be carried out (points 
 | Rules (Python) | Grounding, dates, validation, billing display | Be overridden by the model |
 | Tools | Typed calls to the backend as the signed-in user | Bypass the backend; retry blindly |
 | Backend (Express) | Business rules, authorization, data, price | Know about the model |
-| Agent database | Checkpoints, threads, messages, runs, approvals | Hold the platform's business data |
+| Agent database | Checkpoints, threads, messages, runs, approvals, write records | Hold the platform's business data |
 
 Principles: the user's words and choices are the only source of event details, and the platform of its settings; every value shows which; one human approval before anything is written; everything resumable; bounded loops and retries.
 
@@ -118,7 +118,7 @@ Principles: the user's words and choices are the only source of event details, a
 3. **Review.** Show the plan with sources, notes and the price. Approve, edit or reject (section 7). An edit returns to step 1 for whatever it leaves open, then to step 2.
 4. **Execution.** Create the event once, create its sessions, read both back and compare, report the link and the next steps (add guests, send).
 
-Built today: conversation, validation, planning and approval, signed in against the backend and served over HTTP (playbook phases 1–8). Writing and execution follow the playbook.
+Built today: conversation, validation, planning and approval, signed in against the backend and served over HTTP (playbook phases 1–8), and the write tools (phase 9). Nothing in the graph calls the write tools yet: execution is phase 10.
 
 ## 4.1 Validation
 
@@ -132,7 +132,7 @@ Code only (`app/graph/planning/validation.py`). The conversation asks again with
 | Contact number | 10 digits |
 | Date and times | Readable; not in the past; end after start |
 | RSVP | Last date between today and the end of the event |
-| Food preference | 1–50 choices, each up to 100 characters |
+| Food preference | 1–50 choices, each up to 30 characters |
 | Sessions | 1–100; distinct names; description up to 500; inside the event; end after start; a date for each on events of several days |
 | Session order | First listed starts first, or the user keeps their order |
 | Type and kind | Still active in the platform's list |
@@ -153,7 +153,7 @@ State: thread and user ids, messages, requirements, missing fields with reasons,
 |---|---|
 | `needs_input` | Waiting for an answer |
 | `awaiting_approval` | A valid plan is shown and a decision is asked |
-| `approved` | The user approved that version; nothing is created until execution is built |
+| `approved` | The user approved that version; nothing is created from the conversation until execution is built |
 | `rejected` | The plan was discarded |
 | `planning_failed` | Structured error (code, message, fields, details): a problem remained after three returns to the questions, or the data was not usable at all |
 | `general_query_handled`, `update_event_deferred`, `manage_sessions_deferred` | Not event creation |
@@ -170,14 +170,26 @@ State: thread and user ids, messages, requirements, missing fields with reasons,
 | `get_price` (administrator) | `GET /api/users/:id/rate`, `GET /api/v1/settings/pricing` | The chosen organizer's rate and GST | Built |
 | `get_price` (organizer) | `GET /api/v1/billing/rate` | Own rate and GST only. Added to the backend with phase 6; without it the usual rate is shown, labelled as assumed | Built |
 | `find_organizers`, `get_organizer` | `GET /api/users?role=ORGANIZER&search=`, `GET /api/users/:id` | Administrators only. The search covers name, e-mail and phone, not the organization name. Addresses are masked in replies | Built |
-| `create_event` | `POST /api/v1/events` | Send `Idempotency-Key`; administrators add `organizerId`. The reply says `published` | Phase 9 |
-| `get_event` | `GET /api/v1/events/:id` | Verification | Phase 9 |
-| `create_session` | `POST /api/v1/events/:eventId/sessions` | No idempotency yet: check existing sessions first. Times as UTC ISO strings | Phase 9 |
-| `get_sessions` | `GET /api/v1/events/:eventId/sessions` | Verification | Phase 9 |
+| `create_event` | `POST /api/v1/events` | Sends `Idempotency-Key`; administrators add `organizerId`. The reply says `published` | Built |
+| `get_event` | `GET /api/v1/events/:id` | Only the event this approved plan created | Built |
+| `create_session` | `POST /api/v1/events/:eventId/sessions` | No idempotency in the backend (6.1). Times as UTC ISO strings | Built |
+| `get_sessions` | `GET /api/v1/events/:eventId/sessions` | Only for that event; up to 200 | Built |
 
-These are the only calls. Bills, payments, invoices, invitees, invitations and card downloads are never called (`ALLOWED_READS` in `app/tools/custom/backend.py`; phase 9 adds exactly the four calls above).
+These are the only calls. Bills, payments, invoices, invitees, invitations and card downloads are never called, and nothing is changed, cancelled or deleted (`ALLOWED_READS` and `ALLOWED_WRITES` in `app/tools/custom/backend.py`; the client can send only GET and POST).
 
-Tools run with the signed-in user's token, which is held only for the request. They validate output, use timeouts, retry only transient failures (never 4xx), and writes will refuse to run without a matching approval.
+Tools run with the signed-in user's token, which is held only for the request. They validate output, use timeouts, retry only transient failures (never 4xx), and writes refuse to run without a matching approval. An error says whether trying again can help (`retryable`) and whether something may have been created all the same (`may_have_happened`).
+
+**What is sent** is built by code from the approved snapshot, as Add Event builds it: a description left out becomes the title; RSVP closes at 23:59 on the chosen last day, or when the event ends if that is earlier; the food question is "Dietary Preference"; entry rules and the card's printed details are Add Event's defaults; sessions admit once. No price, card design or logo is sent. The platform keeps no session description.
+
+## 6.1 Writing once
+
+The agent keeps one record for each thing it sets out to create (`agent_writes`: the event, and each session of the plan), claimed before the request is sent and never deleted. A record already done answers a repeat without calling the backend.
+
+**Event.** The key is made from the approval id, so every attempt sends the same `Idempotency-Key` and the same body, and the backend answers a repeat with the first result. A timeout or server fault is repeated up to twice at once. The backend forgets a key after 24 hours, so after 23 hours an unanswered request is no longer repeated: the user is told to check in the app.
+
+**Sessions.** They are made in the plan's order, the first being the entry session. Before sending, the event's sessions are read: one with the same name and times is taken as already made; the same name at other times stops with nothing added. A request is sent once. Without a usable answer the sessions are read again, and if it is not there, nobody may send it again for 2 minutes; then it is looked for once more first.
+
+**Limits that only the backend can remove:** it forgets an event's key when the request fails with a server fault, so a fault after the event was saved (a lost database acknowledgement) could let a repeat make a second one; and a session request delayed beyond 2 minutes could arrive after it was sent again. Proposed: the existing `idempotent('sessions.create')` middleware on the session route (the agent already has a stable key per session), and the key stored on the event or session itself with a unique index.
 
 # 7. Human approval
 
@@ -202,11 +214,11 @@ Reading a change uses no model. A part that cannot be read is said, and a value 
 
 **A failed turn never decides later.** A run that fails halfway resumes where it stopped, with the reply it had already taken. Each reply is therefore tied to its turn: a replayed one is discarded, and the newer reply goes to the question asked again. A decision already saved stands.
 
-**Before writing,** the tools call `require_approval`: the same user and thread, status `approved`, the latest version, an unaltered snapshot, and a platform that would still take it (start in the future, type and organizer active, same price and GST, nothing used switched off). They send only the snapshot it returns.
+**Before writing,** the tools call `require_approval`: the same user and thread, status `approved`, the latest version, an unaltered snapshot, and a platform that would still take it (start in the future, type and organizer active, same price and GST, nothing used switched off). They send only the snapshot it returns. Once the plan's event exists (known from the agent's own records), its sessions can be finished without the platform check, so that a price change or the start passing does not leave the event half made; the other checks stay, and the backend checks each request.
 
 # 8. Persistence, security and errors
 
-- MongoDB (agent database): checkpoints, `agent_threads`, `agent_messages`, `agent_runs`, `agent_run_locks` (expiring), `agent_approvals`.
+- MongoDB (agent database): checkpoints, `agent_threads`, `agent_messages`, `agent_runs`, `agent_run_locks` (expiring), `agent_approvals`, `agent_writes` (never expiring).
 - One active run per thread; a thread belongs to one user.
 - Identity never comes from the conversation. No secrets in state or logs. Retention for messages still to be decided.
 
@@ -215,13 +227,14 @@ Reading a change uses no model. A part that cannot be read is said, and a value 
 | Model output invalid or model down | One more attempt, then rules; a missing description suggestion is said, and the user types one or none |
 | Value the platform would refuse | Ask the user, with the reason |
 | A turn fails during a decision | Nothing is decided; the decision is asked again |
-| Backend timeout or 5xx | Retry up to twice with backoff |
+| Backend timeout or 5xx | Reads, and the event request with its key: retry up to twice with backoff. A session request is sent once (6.1) |
 | Backend 4xx or 403 | No retry; ask the user or stop |
+| A write without a usable answer | Taken as neither done nor failed: the record stays, and 6.1 decides what may be sent again |
 | Partial execution | Keep what was created, resume only the failed steps, never a second event |
 
 # 9. Open decisions
 
 1. Which model runs in production (the backend is on Render; a local Ollama will not be there).
-2. Idempotent session creation in the backend.
+2. Idempotent session creation in the backend, and a lasting key on events (6.1).
 3. How long agent messages are kept.
 4. Refusal rules for Hindi and Bengali.

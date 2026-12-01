@@ -64,3 +64,21 @@ class AgentApproval(BaseModel):
     decider: str | None = None
     timestamp: datetime = Field(default_factory=utc_now)
     decided_at: datetime | None = None
+
+
+class AgentWrite(BaseModel):
+    """One thing the agent set out to create on the platform for an approved plan, and how that went."""
+
+    # one record per thing to create, so that it is created once
+    key: str
+    approval_id: str
+    thread_id: str
+    user_id: str
+    kind: Literal["EVENT", "SESSION"]
+    # a session's place in the plan
+    index: int | None = None
+    # "started": it may or may not exist; "done": it exists; "refused": the platform said no and nothing was made
+    status: Literal["started", "done", "refused"] = "started"
+    result_id: str | None = None
+    first_attempt_at: datetime
+    last_attempt_at: datetime

@@ -5,7 +5,7 @@ from pymongo.database import Database
 
 
 def ensure_indexes(database: Database) -> None:
-    """Thread, run, lock and approval ids are each document's _id, so only the lookups need indexes."""
+    """Thread, run, lock, approval and write ids are each document's _id, so only the lookups need indexes (writes have none)."""
     database["agent_threads"].create_index([("user_id", ASCENDING), ("updated_at", ASCENDING)])
     database["agent_messages"].create_index([("thread_id", ASCENDING), ("timestamp", ASCENDING)])
     database["agent_runs"].create_index([("thread_id", ASCENDING), ("created_at", ASCENDING)])

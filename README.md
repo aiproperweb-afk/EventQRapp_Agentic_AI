@@ -2,7 +2,7 @@
 
 Python service for LGPSM, built with FastAPI and LangGraph.
 
-## What works today (playbook version 2, phases 1–8)
+## What works today (playbook version 2, phases 1–9)
 
 - **Root graph:** conversation subgraph, then planning subgraph once the requirements are complete; planning returns to the questions
   when something has to be put right (at most three times in a run).
@@ -22,16 +22,20 @@ Python service for LGPSM, built with FastAPI and LangGraph.
 - **Price:** set only by the administrator and never taken from the user. There are no ticket tiers and no capacity.
 - **Restrictions:** the assistant only plans new events. Payments and billing, passwords, personal data, accounts, invitations,
   existing events, staff and settings are refused with the steps to do it yourself. Sensitive details typed by a user are removed
-  before anything keeps them, and the backend client can make only a fixed list of reads. See `design/ARCHITECTURE.md` 2.4.
+  before anything keeps them, and the backend client can make only a fixed list of calls. See `design/ARCHITECTURE.md` 2.4.
 - **Approval:** the plan is shown with each value's source, the price and what approving means, and the decision is asked as a
   question (Approve, Edit, Reject). Approve and Reject count only as the option of that exact version. A change in words (or a picked
   detail) edits the plan, asks only what the change leaves open, and the new version needs its own approval. Old, repeated and other
   users' decisions are refused, and a platform change since the plan was shown makes a new version instead of an approval.
-  `require_approval` (`app/graph/review/approvals.py`) is the check every write will have to pass.
-- **Persistence:** MongoDB checkpoints and agent records (threads, messages, runs, approvals), one active run per thread.
+  `require_approval` (`app/graph/review/approvals.py`) is the check every write passes.
+- **Write tools** (`app/tools/custom/`): `create_event`, `create_session`, `get_event`, `get_sessions`, as the signed-in user, only for
+  an approved plan, sending only what was approved. A repeated call creates nothing twice: the event carries the same
+  `Idempotency-Key`, sessions are looked for before they are sent, and every creation is recorded. See
+  `design/ARCHITECTURE.md` 6.1, including the two cases only the backend can close.
+- **Persistence:** MongoDB checkpoints and agent records (threads, messages, runs, approvals, writes), one active run per thread.
 
-Not built yet: write tools (9), execution (10), chat screens (11),
-hardening (12). **Nothing is created on the platform yet:** the agent only reads from the backend.
+Not built yet: execution (10), chat screens (11), hardening (12). **Nothing is created from a conversation yet:** the write tools
+are tested on their own, and nothing in the graph or the API calls them.
 
 ## HTTP API
 
@@ -61,7 +65,7 @@ Errors: 401 sign in again, 403 not allowed (check-in staff cannot create events)
 still running or answers sent when nothing was asked, 422 invalid request or an answer to a question that was not asked, 429 too many requests, 503 backend or database unavailable.
 
 **Where the backend is:** `AGENT_LGPSM_BACKEND_BASE_URL`. The default is the deployed server; point it at a local or test backend
-while developing, because users' tokens are sent there.
+while developing, because users' tokens are sent there and the write tools create events there.
 
 ## Design documents
 
@@ -88,7 +92,7 @@ Without a `platform` argument the agent cannot ask the backend: the category sta
 |---|---|
 | `needs_input` | Paused; `__interrupt__[0].value` holds `questions`, `collected`, `missing_fields` and `question` (as text). Reply on the same thread with `answers={...}` and/or `user_request`. |
 | `awaiting_approval` | Paused on a plan; `__interrupt__[0].value` holds `plan`, `approval`, the question (`approval`, or `edit_request` after Edit) and the summary as text. |
-| `approved` | `event_plan` holds the approved plan. Nothing is created yet (phases 9 and 10). |
+| `approved` | `event_plan` holds the approved plan. Nothing is created yet (phase 10). |
 | `rejected` | The plan was discarded. |
 | `planning_failed` | `planning_error` holds `code`, `message`, `fields`, `details`: a problem remained after three returns to the questions, or the data was unusable. |
 | `general_query_handled`, `update_event_deferred`, `manage_sessions_deferred` | Not an event-creation request. |
@@ -109,7 +113,7 @@ requirements. `user_id` is required and must come from authentication, never fro
 - `app/persistence/`: MongoDB checkpointer, repositories and indexes.
 - `app/services/`: model access, platform access, policy and privacy rules, billing rates, API replies, agent, thread and approval services.
 - `app/utils/`: date, time and phone reading, errors.
-- `app/tools/custom/`: the backend client and read tools (event write tools are later phases); `app/tools/mcp/`: placeholders.
+- `app/tools/custom/`: the backend client, read tools and the event and session write tools; `app/tools/mcp/`: placeholders.
 - `design/`: architecture, playbook and the target workflow.
 - `tests/`, `notebooks/`.
 
@@ -125,8 +129,8 @@ Needs for the real flow: MongoDB (`AGENT_MONGO_URI`) and Ollama with `AGENT_LLM_
 ```bash
 pytest                                                   # no model or database needed
 AGENT_TEST_MONGO_URI=mongodb://localhost:27017 pytest    # adds the database tests (throw-away database, dropped afterwards)
-# also runs the real backend locally in test mode (its .env is not read): checks the read tools, and creates each planned event on
-# it to prove the backend accepts it
+# also runs the real backend locally in test mode (its .env is not read): checks the read and write tools, creating each approved
+# plan on it, with lost answers and repeats
 AGENT_TEST_BACKEND_DIR=../Project/Backend/LGPSM-backend AGENT_TEST_MONGO_URI=mongodb://localhost:27017 pytest
 ruff check app tests
 ```
@@ -147,9 +151,10 @@ call `use_model(True)` to use Ollama. No MongoDB or internet is needed.
 
 ## Persistence notes
 
-- Collections: `agent_threads`, `agent_messages`, `agent_runs`, `agent_run_locks`, `agent_approvals`, plus the checkpointer's own.
-  Indexes are created on first use (`app/persistence/indexes.py`).
-- The agent database is separate from the LGPSM business data; this service never writes event, session or ticket collections. Give
-  it its own database user.
-- **Retention is not set:** nothing expires except thread locks. Messages contain user text; decide a retention period before
+- Collections: `agent_threads`, `agent_messages`, `agent_runs`, `agent_run_locks`, `agent_approvals`, `agent_writes`, plus the
+  checkpointer's own. Indexes are created on first use (`app/persistence/indexes.py`).
+- The agent database is separate from the LGPSM business data; this service never touches the platform's database (events and
+  sessions are created through the backend). Give it its own database user.
+- **Keep `agent_writes`:** a record that is removed would let the same event or session be created again.
+- **Retention is not set:** nothing expires except thread locks (write records must not). Messages contain user text; decide a retention period before
   production.

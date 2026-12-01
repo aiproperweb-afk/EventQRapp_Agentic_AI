@@ -1,6 +1,6 @@
 """What an approval is worth: the exact plan a user approved, checked again by whatever is about to act on it.
 
-Write tools (phase 9) call `require_approval` and send only what it returns. The graph's own state is not proof of anything.
+The write tools (`app/tools/custom/`) call `require_approval` and send only what it returns. The graph's own state is not proof of anything.
 """
 
 import hashlib
@@ -71,11 +71,14 @@ def plan_problem(plan: EventPlan, platform: Platform, now: datetime) -> str:
 
 
 def require_approval(
-    approvals: ApprovalService, *, approval_id: str, thread_id: str, user_id: str, platform: Platform, now: datetime
+    approvals: ApprovalService, *, approval_id: str, thread_id: str, user_id: str, platform: Platform, now: datetime,
+    event_exists: bool = False,
 ) -> dict[str, Any]:
     """The approved plan, when this user approved exactly it, it is the thread's latest version and the platform would still take it.
 
-    Raises ApprovalRequiredError otherwise.
+    `event_exists` is for finishing what has been started: once the approved event is on the platform (the write tools know this from
+    their own records, never from a caller), the platform is not asked again whether it would take the plan. What is left belongs
+    to that event, and the backend checks each request. Raises ApprovalRequiredError otherwise.
     """
     record = approvals.get(approval_id)
     # another user's approval, or another conversation's, is treated as missing
@@ -90,6 +93,6 @@ def require_approval(
         raise ApprovalRequiredError("The approved plan has been altered.")
     if platform.user is None or platform.user.user_id != user_id:
         raise ApprovalRequiredError("The signed-in user is not the one who approved the plan.")
-    if reason := plan_problem(EventPlan.model_validate(record["snapshot"]), platform, now):
+    if not event_exists and (reason := plan_problem(EventPlan.model_validate(record["snapshot"]), platform, now)):
         raise ApprovalRequiredError(reason)
     return record["snapshot"]

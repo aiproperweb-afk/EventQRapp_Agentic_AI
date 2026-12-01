@@ -27,6 +27,8 @@ const mongoose = require(require.resolve('mongoose', { paths: [backend] }));
   const admin = await account('Chitra Admin', 'ADMIN');
   const organizer = await account('Asha Organizer', 'ORGANIZER', { customRatePerInvitee: 2.5, phone: '9876500000', profile: { organizationType: 'ORGANIZATION', organizationName: 'Soil Trust' } });
   const staff = await account('Dev Staff', 'SYSTEM_USER', { createdBy: organizer._id });
+  // made by an administrator and not yet verified: the backend refuses to create events for this account's own requests
+  const newcomer = await account('Farid Newcomer', 'ORGANIZER', { adminCreated: true });
   const corporate = await Category.create({ name: 'Corporate', subcategories: [{ name: 'Conference' }, { name: 'Retired kind', isActive: false }] });
   await Category.create({ name: 'Social', subcategories: [{ name: 'Wedding' }, { name: 'Meetup' }] });
   await Category.create({ name: 'Hidden', isActive: false });
@@ -36,7 +38,7 @@ const mongoose = require(require.resolve('mongoose', { paths: [backend] }));
     process.stdout.write(`${JSON.stringify({
       ready: true,
       url: `http://127.0.0.1:${server.address().port}`,
-      tokens: { admin: token(admin), organizer: token(organizer), staff: token(staff) },
+      tokens: { admin: token(admin), organizer: token(organizer), staff: token(staff), newcomer: token(newcomer) },
       organizerId: String(organizer._id),
       corporateId: String(corporate._id),
     })}\n`);

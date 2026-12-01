@@ -1,4 +1,4 @@
-"""Opt-in: the read tools and the agent API against the real backend, run locally on a throw-away database.
+"""Opt-in: the read and write tools and the agent API against the real backend, run locally on a throw-away database.
 
     AGENT_TEST_BACKEND_DIR=../Project/Backend/LGPSM-backend AGENT_TEST_MONGO_URI=mongodb://127.0.0.1:27017 pytest tests/contract
 
@@ -10,7 +10,7 @@ import os
 import secrets
 import subprocess
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
@@ -20,17 +20,22 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import MemorySaver
+from pymongo import MongoClient
 
 from app.api.deps import get_agent_service
 from app.core.config import get_settings
 from app.graph.graph import build_agent_graph
 from app.graph.planning.validation import requirement_problems
-from app.graph.review.approvals import require_approval
+from app.graph.review.approvals import ApprovalRequiredError
 from app.main import app
 from app.persistence.approval_repository import ApprovalRepository
+from app.persistence.indexes import ensure_indexes
 from app.persistence.message_repository import MessageRepository
 from app.persistence.run_repository import RunRepository
 from app.persistence.thread_repository import ThreadRepository
+from app.persistence.write_repository import WriteRepository
+from app.schemas.persistence import AgentWrite
+from app.schemas.plan import EventPlan
 from app.services.agent_service import AgentService
 from app.services.approval_service import ApprovalService
 from app.services.platform import BackendPlatform
@@ -38,8 +43,12 @@ from app.services.thread_service import ThreadService
 from app.tools.custom.backend import BackendClient, BackendError
 from app.tools.custom.billing import get_price
 from app.tools.custom.categories import search_categories
+from app.tools.custom.events import create_event, get_event, rsvp_closes
 from app.tools.custom.features import get_event_features
+from app.tools.custom.sessions import create_session, get_sessions
 from app.tools.custom.user import find_organizers, get_current_user, get_organizer
+from app.tools.custom.writing import Writer
+from app.utils.idempotency import event_key, session_key
 from tests.persistence.fakes import FakeCollection
 
 BACKEND = os.environ.get("AGENT_TEST_BACKEND_DIR")
@@ -181,27 +190,6 @@ def test_the_agent_api_end_to_end(backend: dict, monkeypatch: pytest.MonkeyPatch
         app.dependency_overrides.clear()
 
 
-def create_payload(plan: dict) -> dict:
-    """What creating this plan will send (the agent itself only reads until the write tools of phase 9)."""
-    payload = {
-        "title": plan["title"], "description": plan["description"] or plan["title"], "categoryId": plan["category"]["category_id"],
-        "location": {"address": plan["location"]["name"]}, "hostName": plan["host"]["name"], "contactNumber": plan["host"]["contact_number"],
-        "schedule": {"start": utc(plan["schedule"]["start"]), "end": utc(plan["schedule"]["end"])}, "invitationType": plan["invitation_type"],
-        "rsvp": {"enabled": plan["rsvp"]["enabled"], "allowAllInvited": True, "allowNotResponded": False, "allowDeclined": False},
-        "dietaryPreference": {"enabled": plan["food_preference"]["enabled"], "options": plan["food_preference"]["options"]},
-    }
-    if plan["category"]["subcategory_id"]:
-        payload["subcategoryId"] = plan["category"]["subcategory_id"]
-    if plan["rsvp"]["last_date"]:
-        last = datetime.fromisoformat(f"{plan['rsvp']['last_date']}T23:59:00+05:30")
-        payload["rsvp"]["acceptanceLastDate"] = utc(min(last, datetime.fromisoformat(plan["schedule"]["end"])).isoformat())
-    return payload
-
-
-def utc(value: str) -> str:
-    return datetime.fromisoformat(value).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-
-
 def post(backend: dict, who: str, path: str, body: dict) -> httpx.Response:
     return httpx.post(f"{backend['url']}{path}", json=body, headers={"Authorization": f"Bearer {backend['tokens'][who]}"}, timeout=60)
 
@@ -228,47 +216,215 @@ ACCEPTED = {
 }
 
 
-def test_the_real_backend_accepts_every_approved_plan(backend: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture(scope="module")
+def write_records() -> Iterator[WriteRepository]:
+    """The agent's write records on the real (throw-away) database server."""
+    client = MongoClient(MONGO, tz_aware=True, serverSelectionTimeoutMS=5000)
+    name = f"lgpsm_agent_contract_{uuid4().hex[:10]}"
+    ensure_indexes(client[name])
+    try:
+        yield WriteRepository(client[name]["agent_writes"])
+    finally:
+        client.drop_database(name)
+        client.close()
+
+
+@pytest.fixture
+def api(backend: dict, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setattr(get_settings(), "lgpsm_backend_base_url", backend["url"])
     app.dependency_overrides[get_agent_service] = memory_service
-    api = TestClient(app)
-    answers = {"location": "Pune " * 9 + "Hall!", "host_name": "S" * 100, "title": "Soil " * 9 + "Meet!", "session_order": "TIME"}
-    headers = {"Authorization": f"Bearer {backend['tokens']['organizer']}"}
-    try:
-        for case, message in ACCEPTED.items():
-            body = api.post("/api/agent/threads", json={"message": message}, headers=headers).json()
-            for _ in range(6):  # whatever a sentence did not settle is answered as a user would
-                if body["status"] != "needs_input":
-                    break
-                reply = {}
-                for q in body["questions"]:
-                    reply[q["id"]] = answers.get(q["id"]) or q["options"][0]["value"]
-                body = api.post(f"/api/agent/threads/{body['thread_id']}/messages", json={"answers": reply}, headers=headers).json()
-            assert body["status"] == "awaiting_approval", (case, body)
-            approval = body["approval"]["approval_id"]
-            decided = api.post(f"/api/agent/approvals/{approval}", json={"decision": "approve"}, headers=headers).json()
-            assert decided["status"] == "approved", (case, decided)
-            # what a write tool would be given: the approved snapshot, checked again against the real platform
-            client = client_for(backend, "organizer")
-            plan = require_approval(
-                memory_service().approvals, approval_id=approval, thread_id=body["thread_id"], user_id=backend["organizerId"],
-                platform=BackendPlatform(client, get_current_user(client)), now=datetime.now(ZoneInfo("Asia/Kolkata")),
-            )
-            assert plan == decided["plan"]
-            assert plan["category"]["status"] == "resolved", case
+    yield TestClient(app)
+    app.dependency_overrides.clear()
 
-            created = post(backend, "organizer", "/api/v1/events", create_payload(plan))
-            assert created.status_code == 201, (case, created.text)
-            event_id = created.json()["data"]["eventId"]
-            for item in plan["sessions"]:
-                session = {"name": item["title"], "schedule": {"start": utc(item["start"]), "end": utc(item["end"])}}
-                made = post(backend, "organizer", f"/api/v1/events/{event_id}/sessions", session)
-                assert made.status_code == 201, (case, item, made.text)
-            stored = httpx.get(f"{backend['url']}/api/v1/events/{event_id}", headers=headers, timeout=30).json()["data"]
-            assert (stored["title"], stored["status"]) == (plan["title"], "PUBLISHED"), case
-            assert utc(stored["schedule"]["start"].replace("Z", "+00:00")) == utc(plan["schedule"]["start"]), case
-    finally:
-        app.dependency_overrides.clear()
+
+def approve(api: TestClient, backend: dict, message: str, who: str = "organizer") -> dict:
+    """A conversation taken to an approved plan; whatever a sentence did not settle is answered as a user would."""
+    answers = {"location": "Pune " * 9 + "Hall!", "host_name": "S" * 100, "title": "Soil " * 9 + "Meet!", "session_order": "TIME"}
+    headers = {"Authorization": f"Bearer {backend['tokens'][who]}"}
+    body = api.post("/api/agent/threads", json={"message": message}, headers=headers).json()
+    for _ in range(6):
+        if body["status"] != "needs_input":
+            break
+        reply = {q["id"]: answers.get(q["id"]) or q["options"][0]["value"] for q in body["questions"]}
+        body = api.post(f"/api/agent/threads/{body['thread_id']}/messages", json={"answers": reply}, headers=headers).json()
+    assert body["status"] == "awaiting_approval", (message, body)
+    approval = body["approval"]["approval_id"]
+    decided = api.post(f"/api/agent/approvals/{approval}", json={"decision": "approve"}, headers=headers).json()
+    assert decided["status"] == "approved", (message, decided)
+    return {"thread_id": body["thread_id"], "approval_id": approval, "plan": decided["plan"]}
+
+
+def writer(backend: dict, records: WriteRepository, who: str = "organizer", transport: httpx.BaseTransport | None = None) -> Writer:
+    client = BackendClient(backend["tokens"][who], base_url=backend["url"], transport=transport, sleep=lambda _: None)
+    return Writer(BackendPlatform(client, get_current_user(client)), memory_service().approvals, records)
+
+
+def events_on_the_platform(backend: dict) -> int:
+    reply = httpx.get(f"{backend['url']}/api/v1/events", headers={"Authorization": f"Bearer {backend['tokens']['admin']}"}, timeout=30)
+    return reply.json()["meta"]["total"]
+
+
+class Lossy(httpx.BaseTransport):
+    """Delivers each request to the real backend, then loses or spoils the answer to the next writes."""
+
+    def __init__(self, *spoil: str) -> None:
+        self.spoil = list(spoil)
+        self.replayed: list[str | None] = []
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        with httpx.HTTPTransport() as real:
+            reply = real.handle_request(request)
+            reply.read()
+        if request.method == "POST":
+            self.replayed.append(reply.headers.get("Idempotent-Replay"))
+            if self.spoil:
+                if self.spoil.pop(0) == "timeout":
+                    raise httpx.ReadTimeout("the answer was lost", request=request)
+                return httpx.Response(201, text="<html>")
+        return reply
+
+
+def check_stored(writer_: Writer, which: dict, plan: dict, event_id: str) -> None:
+    """The platform holds what was approved."""
+    approved = EventPlan.model_validate(plan)
+    event = get_event(writer_, **which)
+    assert (event.event_id, event.status, event.title, event.description) == (event_id, "PUBLISHED", approved.title, approved.description or approved.title)
+    assert (event.category_id, event.subcategory_id) == (approved.category.category_id, approved.category.subcategory_id)
+    assert event.organizer_id == approved.organizer.organizer_id
+    assert (event.location, event.host_name, event.contact_number) == (approved.location.name, approved.host.name, approved.host.contact_number)
+    assert (event.schedule.start, event.schedule.end) == (approved.schedule.start, approved.schedule.end)
+    assert event.invitation_type == approved.invitation_type
+    assert (event.rsvp.enabled, event.rsvp.closes_at) == (approved.rsvp.enabled, rsvp_closes(approved) if approved.rsvp.enabled else None)
+    assert (event.food_preference.enabled, list(event.food_preference.options)) == (approved.food_preference.enabled, approved.food_preference.options)
+    stored = {(s.name, s.schedule.start, s.schedule.end) for s in get_sessions(writer_, **which)}
+    assert stored == {(s.title, s.start, s.end) for s in approved.sessions} and len(get_sessions(writer_, **which)) == len(approved.sessions)
+
+
+WHAT = "Create a Conference called Soil Summit in Pune on 2031-03-02 from 10am to 5pm for 80 guests, hosted by Soil Trust, contact 9876543210"
+ONE_SESSION = f"{WHAT}, digital invitations, no RSVP, no food preference, one session, no description"
+TWO_SESSIONS = (
+    f"{WHAT}, both digital and printed invitations, with RSVP by 1 March 2031, food options: Veg, Jain, description: Our yearly day. "
+    "Sessions: Keynote 10am-11am; Field walk 2pm-5pm"
+)
+ACCEPTED = {
+    "one session": ONE_SESSION,
+    "rsvp, food and sessions": TWO_SESSIONS,
+    "rsvp until the last day": f"{WHAT}, digital invitations, with RSVP by 2 March 2031, no food preference, one session, no description",
+    "several days": (
+        "Create a Conference called Soil Week in Pune on 2-4 March 2031 from 10am to 5pm, hosted by Soil Trust, contact 9876543210, "
+        "printed cards only, one session, no description, 10 guests"
+    ),
+    "overnight": (
+        "Create a Wedding called Night Feast in Pune on 2031-03-02 from 8pm to 1am next day, hosted by Soil Trust, contact 9876543210, "
+        "digital invitations, no RSVP, no food preference, one session, no description, 10 guests"
+    ),
+    "longest values": (
+        f"Create a Conference called {'Soil ' * 9}Meet! in {'Pune ' * 9}Hall! on 2031-03-02 from 10am to 5pm, hosted by {'S' * 100}, "
+        f"contact 9876543210, digital invitations, no RSVP, no food preference, one session, no description, 10 guests"
+    ),
+}
+
+
+def test_the_write_tools_create_every_approved_plan_once(backend: dict, api: TestClient, write_records: WriteRepository) -> None:
+    for case, message in ACCEPTED.items():
+        job = approve(api, backend, message)
+        which = {"thread_id": job["thread_id"], "approval_id": job["approval_id"]}
+        assert job["plan"]["category"]["status"] == "resolved", case
+        before = events_on_the_platform(backend)
+        mine = writer(backend, write_records)
+
+        made = [create_event(mine, **which)] + [create_session(mine, index=i, **which) for i in range(len(job["plan"]["sessions"]))]
+        again = [create_event(mine, **which)] + [create_session(mine, index=i, **which) for i in range(len(job["plan"]["sessions"]))]
+
+        assert [m.outcome for m in made] == ["created"] * len(made), case
+        assert [m.outcome for m in again] == ["already_recorded"] * len(made), case
+        assert events_on_the_platform(backend) == before + 1, case
+        check_stored(mine, which, job["plan"], made[0].event_id)
+
+
+def test_an_administrator_creates_for_the_organizer(backend: dict, api: TestClient, write_records: WriteRepository) -> None:
+    job = approve(api, backend, f"{ONE_SESSION}, for organizer Asha Organizer", "admin")
+    which = {"thread_id": job["thread_id"], "approval_id": job["approval_id"]}
+    admin = writer(backend, write_records, "admin")
+
+    event = create_event(admin, **which)
+    create_session(admin, index=0, **which)
+
+    assert get_event(admin, **which).organizer_id == backend["organizerId"]
+    check_stored(admin, which, job["plan"], event.event_id)
+
+
+@pytest.mark.parametrize("spoil", [("timeout",), ("timeout", "timeout"), ("garble",)])
+def test_a_lost_answer_never_makes_a_second_event_or_session(
+    backend: dict, api: TestClient, write_records: WriteRepository, spoil: tuple[str, ...]
+) -> None:
+    job = approve(api, backend, ONE_SESSION)
+    which = {"thread_id": job["thread_id"], "approval_id": job["approval_id"]}
+    before = events_on_the_platform(backend)
+    lossy = Lossy(*spoil)
+    mine = writer(backend, write_records, transport=lossy)
+
+    if spoil == ("garble",):
+        with pytest.raises(BackendError) as error:
+            create_event(mine, **which)
+        assert error.value.may_have_happened
+    event = create_event(mine, **which)
+    # the backend recognised the key and answered with the first result
+    assert lossy.replayed == [None] + ["true"] * len(spoil)
+    lossy.spoil = [spoil[0]]
+    session = create_session(mine, index=0, **which)
+
+    assert (event.outcome, session.outcome) == ("created", "created")
+    assert events_on_the_platform(backend) == before + 1
+    check_stored(writer(backend, write_records), which, job["plan"], event.event_id)
+
+
+def test_a_repeat_without_the_agents_records_creates_nothing_twice(backend: dict, api: TestClient, write_records: WriteRepository) -> None:
+    """As after a run that stopped between the platform's answer and the record of it."""
+    job = approve(api, backend, ONE_SESSION)
+    which = {"thread_id": job["thread_id"], "approval_id": job["approval_id"]}
+    mine = writer(backend, write_records)
+    event, session = create_event(mine, **which), create_session(mine, index=0, **which)
+    before = events_on_the_platform(backend)
+
+    for key in (event_key(job["approval_id"]), session_key(job["approval_id"], 0)):
+        write_records.collection.update_one({"_id": key}, {"$set": {"status": "started", "result_id": None}})
+    replayed = create_event(mine, **which)
+    found = create_session(mine, index=0, **which)
+
+    assert (replayed.event_id, found.session_id, found.outcome) == (event.event_id, session.session_id, "found")
+    assert events_on_the_platform(backend) == before and len(get_sessions(mine, **which)) == 1
+
+
+def test_the_platforms_refusal_is_reported_and_leaves_nothing(backend: dict, api: TestClient, write_records: WriteRepository) -> None:
+    job = approve(api, backend, ONE_SESSION, "newcomer")
+    which = {"thread_id": job["thread_id"], "approval_id": job["approval_id"]}
+    before = events_on_the_platform(backend)
+
+    with pytest.raises(BackendError) as error:
+        create_event(writer(backend, write_records, "newcomer"), **which)
+
+    assert (error.value.code, error.value.status, error.value.retryable, error.value.may_have_happened) == ("VERIFICATION_REQUIRED", 403, False, False)
+    assert events_on_the_platform(backend) == before
+    assert write_records.get(event_key(job["approval_id"]))["status"] == "refused"
+    # someone else's approval is no approval
+    with pytest.raises(ApprovalRequiredError):
+        create_event(writer(backend, write_records), **which)
+
+
+def test_the_write_records_are_claimed_once_on_a_real_database(write_records: WriteRepository) -> None:
+    now = datetime.now(ZoneInfo("UTC")).replace(microsecond=0)
+    record = AgentWrite(key="claim-test", approval_id="a", thread_id="t", user_id="u", kind="EVENT", first_attempt_at=now, last_attempt_at=now)
+
+    assert [write_records.claim(record), write_records.claim(record)] == ["new", "unfinished"]
+    assert not write_records.take_over("claim-test", quiet_since=now - timedelta(seconds=1), now=now)
+    assert write_records.take_over("claim-test", quiet_since=now, now=now + timedelta(seconds=1))
+    assert not write_records.take_over("claim-test", quiet_since=now, now=now)
+    write_records.refused("claim-test", now)
+    assert write_records.claim(record) == "new"
+    write_records.done("claim-test", "r", now)
+    write_records.refused("claim-test", now)
+    assert write_records.claim(record) == "done" and write_records.get("claim-test")["first_attempt_at"] == now
 
 
 def test_the_real_backend_refuses_what_validation_refuses(backend: dict) -> None:
