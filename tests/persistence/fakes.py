@@ -85,6 +85,8 @@ class FakeCollection:
     ) -> None:
         for key, value in update.get("$set", {}).items():
             document[key] = deepcopy(value)
+        for key, value in update.get("$inc", {}).items():
+            document[key] = document.get(key, 0) + value
         for key, value in update.get("$push", {}).items():
             document.setdefault(key, []).append(deepcopy(value))
 

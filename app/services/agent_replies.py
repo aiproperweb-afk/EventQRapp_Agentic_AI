@@ -2,13 +2,16 @@
 
 from typing import Any
 
+from app.graph.execution.report import render_result
 from app.schemas.agent import AgentReply
+from app.schemas.execution import Execution
+from app.schemas.plan import EventPlan
 from app.services.policy import EXISTING_EVENT_TOPICS, refusal
 
 _ONLY = "I can help you create a new event."
 _TEXT = {
     "approved": (
-        "You approved version {revision} of this plan. Nothing has been created yet: creating the event from here is not available yet, "
+        "You approved version {revision} of this plan. Nothing has been created: creating it needs your sign-in, "
         "so you can create it in the app with these details."
     ),
     "rejected": "I have discarded the plan; nothing was created. To start again, say what event you want to create.",
@@ -23,27 +26,41 @@ _TEXT = {
     "max_iterations_reached": "I could not collect everything needed. Please start again when you have the event's details.",
     "in_progress": "This request is still being worked on.",
 }
+# how the creation of an approved plan ended: the reply is written from what happened
+_ENDED = ("completed", "completed_with_differences", "execution_stopped")
+_INTERRUPTED = (
+    "Creating your event was interrupted, and some of it may already exist. Send any message to see where it stands; "
+    "nothing more is created until you choose."
+)
+_WAITING = {"approval": "awaiting_approval", "execution": "execution_paused"}
 
 
 def paused_status(interrupts: list[Any]) -> str:
-    """What a paused run is waiting for: a decision on a plan, or answers."""
+    """What a paused run is waiting for: a decision on a plan, whether to try creating it again, or answers."""
     value = interrupts[0].value if interrupts else None
-    return "awaiting_approval" if isinstance(value, dict) and value.get("type") == "approval" else "needs_input"
+    return _WAITING.get(value.get("type"), "needs_input") if isinstance(value, dict) else "needs_input"
 
 
 def build_reply(thread_id: str, state: dict[str, Any]) -> AgentReply:
     status = state.get("status") or "in_progress"
     interrupts = state.get("__interrupt__") or []
     value = interrupts[0].value if interrupts else {}
+    execution = state.get("execution") or {}
     if interrupts:
         status = paused_status(interrupts)
-    elif status not in _TEXT and status != "planning_failed":
+    elif status == "approved" and execution.get("status") == "due":
+        status = "execution_paused"  # the turn failed before it could ask
+    elif status not in _TEXT and status not in _ENDED and status != "planning_failed":
         status = "in_progress"
     error = state.get("planning_error") if status == "planning_failed" else None
     notice = state.get("notice") or ""
     approval = state.get("approval") or {}
-    if status in ("needs_input", "awaiting_approval"):
+    if interrupts:
         text = value.get("question") or "Please give the missing details."  # the question already carries any refusal
+    elif status == "execution_paused":
+        text = _INTERRUPTED
+    elif status in _ENDED:
+        text = render_result(EventPlan.model_validate(state["event_plan"]), Execution.model_validate(execution))
     elif status == "planning_failed":
         text = (error or {}).get("message") or "The plan could not be made."
     elif status == "not_permitted":
@@ -57,6 +74,9 @@ def build_reply(thread_id: str, state: dict[str, Any]) -> AgentReply:
     restricted = list(state.get("restricted") or [])
     if status in EXISTING_EVENT_TOPICS:
         restricted = [EXISTING_EVENT_TOPICS[status].key]
+    creating = status in _ENDED or status == "execution_paused"
+    decided = status in ("approved", "rejected") or creating
+    reached = (value.get("execution") if interrupts else execution) if creating else None
     return AgentReply(
         thread_id=thread_id,
         status=status,
@@ -65,11 +85,13 @@ def build_reply(thread_id: str, state: dict[str, Any]) -> AgentReply:
         missing_fields=value.get("missing_fields") or [],
         questions=value.get("questions") or [],
         collected=value.get("collected") or {},
-        plan=value.get("plan") if status == "awaiting_approval" else state.get("event_plan") if status == "approved" else None,
+        plan=value.get("plan") if interrupts and status != "needs_input" else state.get("event_plan") if status == "approved" or creating else None,
         approval=(
             value.get("approval") if status == "awaiting_approval"
-            else {k: approval[k] for k in ("approval_id", "revision", "status")} if status in ("approved", "rejected") else None
+            else {k: approval[k] for k in ("approval_id", "revision", "status")} if decided and approval else None
         ),
+        event_id=(value.get("event_id") if interrupts else state.get("event_id")) if creating else None,
+        execution={k: reached[k] for k in ("steps", "differences", "checked")} if reached else None,
         error=error,
         restricted=restricted,
     )

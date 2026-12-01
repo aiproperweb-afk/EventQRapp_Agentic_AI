@@ -127,6 +127,11 @@ class RunRepository:
                 f"Thread {thread_id!r} already has an active run."
             )
 
+    def is_held(self, thread_id: str) -> bool:
+        """Whether a run is working on the thread now."""
+        lock = self.locks_collection.find_one({"_id": thread_id})
+        return bool(lock and lock.get("active_run_id") and lock["expires_at"] > datetime.now(UTC))
+
     def release_thread_lock(self, thread_id: str, run_id: str) -> None:
         """Release a lock only when it is still owned by this run."""
         self.locks_collection.update_one(

@@ -19,9 +19,14 @@ from app.persistence.indexes import ensure_indexes
 from app.persistence.message_repository import MessageRepository
 from app.persistence.run_repository import RunRepository, ThreadRunConflictError
 from app.persistence.thread_repository import ThreadRepository
+from app.persistence.write_repository import WriteRepository
 from app.services.agent_service import AgentService
 from app.services.approval_service import ApprovalService
+from app.services.platform import BackendPlatform
 from app.services.thread_service import ThreadService
+from app.tools.custom.backend import BackendClient
+from app.tools.custom.user import get_current_user
+from tests.fake_backend import ORGANIZER_ID, FakeBackend
 
 URI = os.environ.get("AGENT_TEST_MONGO_URI")
 pytestmark = pytest.mark.skipif(not URI, reason="AGENT_TEST_MONGO_URI is not set")
@@ -47,6 +52,7 @@ def service_for(database: Database) -> AgentService:
         message_repository=MessageRepository(database["agent_messages"]),
         run_repository=RunRepository(database["agent_runs"], database["agent_run_locks"], lock_ttl_seconds=60),
         approval_service=ApprovalService(ApprovalRepository(database["agent_approvals"])),
+        write_repository=WriteRepository(database["agent_writes"]),
     )
 
 
@@ -110,3 +116,39 @@ def test_the_thread_lock_holds_in_the_database(database: Database) -> None:
         runs.acquire_thread_lock("t", "two")
     runs.release_thread_lock("t", "one")
     runs.acquire_thread_lock("t", "two")
+
+
+def test_an_unfinished_creation_resumes_after_a_restart(database: Database) -> None:
+    backend = FakeBackend()
+    backend.accepts_writes = True
+
+    def signed_in() -> BackendPlatform:
+        client = BackendClient("organizer-token", base_url="http://backend.test", transport=backend.transport, sleep=lambda _: None)
+        return BackendPlatform(client, get_current_user(client))
+
+    def send(**turn):
+        state = {"thread_id": "t", "user_id": ORGANIZER_ID, "user_request": turn.pop("message", "")}
+        return service_for(database).invoke(state, platform=signed_in(), **turn)
+
+    def pick(result: dict, label: str) -> dict:
+        (question,) = result["__interrupt__"][0].value["questions"]
+        return {question["id"]: next(o["value"] for o in question["options"] if o["label"] == label)}
+
+    shown = send(message=(
+        "Create a Conference called Soil Summit in Pune on 2031-03-02 for 80 guests, hosted by Soil Trust, contact 9876543210, from 10am to 5pm, "
+        "digital invitations, no RSVP, no food preference, no description. Sessions: Keynote 10am-11am; Field walk 2pm-5pm"
+    ))
+    backend.fail_write(None, carried_out=True)  # the event
+    backend.fail_write(None, carried_out=True)  # Keynote
+    backend.fail_write(400)
+    paused = send(answers=pick(shown, "Approve"))
+    assert paused["status"] == "execution_paused" and paused["event_id"] in backend.events
+
+    done = send(answers=pick(paused, "Try again"))
+
+    assert (done["status"], done["execution"]["status"]) == ("completed", "completed"), done
+    assert len(backend.events) == 1 and [s["name"] for s in backend.sessions[done["event_id"]]] == ["Keynote", "Field walk"]
+    assert database["agent_writes"].count_documents({"status": "done"}) == 3
+    assert database["agent_threads"].find_one({"thread_id": "t"})["event_id"] == done["event_id"]
+    read = service_for(database).read("t", ORGANIZER_ID)
+    assert (read["status"], read["event_id"]) == ("completed", done["event_id"])

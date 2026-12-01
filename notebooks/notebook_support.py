@@ -25,6 +25,7 @@ NOTEBOOKS = (
     ("phase7_validation.ipynb", "Phase 7: validation and suggested sessions"),
     ("phase8_review.ipynb", "Phase 8: plan approval"),
     ("phase9_write_tools.ipynb", "Phase 9: write tools"),
+    ("phase10_execution.ipynb", "Phase 10: execution and verification"),
 )
 
 
@@ -61,6 +62,7 @@ def memory_service(checkpointer: Any = None, like: Any = None) -> Any:
     from app.persistence.message_repository import MessageRepository
     from app.persistence.run_repository import RunRepository
     from app.persistence.thread_repository import ThreadRepository
+    from app.persistence.write_repository import WriteRepository
     from app.services.agent_service import AgentService
     from app.services.approval_service import ApprovalService
     from app.services.thread_service import ThreadService
@@ -72,11 +74,13 @@ def memory_service(checkpointer: Any = None, like: Any = None) -> Any:
         message_repository=like.message_repository if like else MessageRepository(FakeCollection()),
         run_repository=like.run_repository if like else RunRepository(FakeCollection(), FakeCollection()),
         approval_service=like.approvals if like else ApprovalService(ApprovalRepository(FakeCollection())),
+        write_repository=like.writes if like else WriteRepository(FakeCollection()),
     )
 
 
 def sample_platform(who: str = "organizer", organizer_id: str | None = None, backend: Any = None) -> tuple[Any, Any]:
-    """(a signed-in platform, the stand-in backend answering it). The stand-in is the one the tests use: nothing leaves this machine.
+    """(a signed-in platform, the stand-in backend answering it). The stand-in is the one the tests use: nothing leaves this machine, and
+    what an approved plan creates exists only in it.
 
     `who` is "organizer", "other" or "admin"; an administrator may pass the chosen organizer's id.
     """
@@ -85,7 +89,9 @@ def sample_platform(who: str = "organizer", organizer_id: str | None = None, bac
     from app.tools.custom.user import get_current_user
     from tests.fake_backend import FakeBackend
 
-    backend = backend or FakeBackend()
+    if backend is None:
+        backend = FakeBackend()
+        backend.accepts_writes = True
     client = BackendClient(f"{who}-token", base_url="http://backend.sample", transport=backend.transport)
     return BackendPlatform(client, get_current_user(client), organizer_id), backend
 
@@ -148,7 +154,8 @@ def chat(service: Any = None, platform: Any = None, ask: Any = input) -> dict[st
     while message or answers:
         result = service.invoke({"thread_id": thread, "user_id": user, "user_request": message}, platform=platform, answers=answers or None)
         reply = build_reply(thread, result)
-        deciding = reply.status == "awaiting_approval"
+        # a plan to decide on, or a creation waiting for "Try again" or "Stop here"
+        deciding = reply.status in ("awaiting_approval", "execution_paused") and bool(reply.questions)
         if reply.status != "needs_input" and not deciding:
             print("\n" + reply.reply)
             if reply.plan:

@@ -10,6 +10,7 @@ from app.persistence.approval_repository import ApprovalRepository
 from app.persistence.message_repository import MessageRepository
 from app.persistence.run_repository import RunRepository
 from app.persistence.thread_repository import ThreadRepository
+from app.persistence.write_repository import WriteRepository
 from app.services.agent_service import AgentService
 from app.services.approval_service import ApprovalService
 from app.services.thread_service import ThreadService
@@ -26,6 +27,7 @@ def make_service() -> AgentService:
         message_repository=MessageRepository(FakeCollection()),
         run_repository=RunRepository(FakeCollection(), FakeCollection(), lock_ttl_seconds=60),
         approval_service=ApprovalService(ApprovalRepository(FakeCollection())),
+        write_repository=WriteRepository(FakeCollection()),
     )
 
 

@@ -309,7 +309,7 @@ def test_answers_need_a_waiting_conversation(api: Harness) -> None:
     assert api.answer(shown["thread_id"], title="Other").status_code == 422  # only the decision is asked
     done = api.answer(shown["thread_id"], approval=shown["questions"][0]["options"][0]["value"]).json()
 
-    assert done["status"] == "approved"
+    assert done["status"] == "completed"
     assert api.answer(done["thread_id"], title="Other").status_code == 409
 
 

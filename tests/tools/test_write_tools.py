@@ -51,9 +51,11 @@ class Setup:
         self.waits: list[float] = []
         self.writer = self.writer_for(token)
 
-    def decide(self, reply: dict, label: str) -> dict:
-        value = next(o["value"] for q in reply["questions"] for o in q["options"] if o["label"] == label)
-        return self.api.answer(reply["thread_id"], self.token, approval=value).json()
+    def decide(self, reply: dict, label: str) -> None:
+        """The decision as the record holds it, without the run that would go on to create the event: the tools are called here."""
+        identifier = reply["approval"]["approval_id"]
+        owner = self.api.service.approvals.get(identifier)["user_id"]
+        self.api.service.approvals.decide(identifier, "approved" if label == "Approve" else "rejected", owner)
 
     def writer_for(self, token: str) -> Writer:
         client = BackendClient(token, transport=self.backend.transport, sleep=self.waits.append)
@@ -306,7 +308,8 @@ def test_no_record_holds_more_than_it_needs(api: Harness) -> None:
 
     for record in setup.records.documents.values():
         assert set(record) == {
-            "_id", "key", "approval_id", "thread_id", "user_id", "kind", "index", "status", "result_id", "first_attempt_at", "last_attempt_at",
+            "_id", "key", "approval_id", "thread_id", "user_id", "kind", "index", "status", "result_id", "attempts", "first_attempt_at",
+            "last_attempt_at",
         }
         assert "organizer-token" not in str(record) and "9876543210" not in str(record)
 

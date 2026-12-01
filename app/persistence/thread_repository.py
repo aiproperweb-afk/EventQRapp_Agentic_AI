@@ -72,6 +72,10 @@ class ThreadRepository:
                 raise PermissionError("Thread belongs to a different user.")
             return thread
 
+    def set_event(self, thread_id: str, event_id: str) -> None:
+        """The event the thread's conversation created (the latest, when it has made several)."""
+        self.collection.update_one({"thread_id": thread_id}, {"$set": {"event_id": event_id}})
+
     def touch(self, thread_id: str) -> None:
         """Update the thread's modification timestamp."""
         self.collection.update_one(

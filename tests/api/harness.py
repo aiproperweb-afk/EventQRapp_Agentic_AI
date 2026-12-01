@@ -9,6 +9,7 @@ from app.persistence.approval_repository import ApprovalRepository
 from app.persistence.message_repository import MessageRepository
 from app.persistence.run_repository import RunRepository
 from app.persistence.thread_repository import ThreadRepository
+from app.persistence.write_repository import WriteRepository
 from app.services.agent_service import AgentService
 from app.services.approval_service import ApprovalService
 from app.services.thread_service import ThreadService
@@ -32,13 +33,16 @@ class Harness:
         self.backend = FakeBackend()
         self.checkpoints = MemorySaver()
         self.threads, self.messages, self.runs, self.locks = FakeCollection(), FakeCollection(), FakeCollection(), FakeCollection()
-        self.approvals = FakeCollection()
+        self.approvals, self.writes = FakeCollection(), FakeCollection()
+        # the stand-in takes writes only once the user has approved a plan: anything earlier fails the test
+        self.backend.accepts_writes = lambda: any(r["status"] == "approved" for r in self.approvals.documents.values())
         self.service = AgentService(
             graph=build_agent_graph(checkpointer=self.checkpoints),
             thread_service=ThreadService(ThreadRepository(self.threads)),
             message_repository=MessageRepository(self.messages),
             run_repository=RunRepository(self.runs, self.locks, lock_ttl_seconds=60),
             approval_service=ApprovalService(ApprovalRepository(self.approvals)),
+            write_repository=WriteRepository(self.writes),
         )
         self.client = TestClient(app)
 

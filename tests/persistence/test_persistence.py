@@ -18,6 +18,7 @@ from app.persistence.run_repository import (
     ThreadRunConflictError,
 )
 from app.persistence.thread_repository import ThreadRepository
+from app.persistence.write_repository import WriteRepository
 from app.services.agent_service import AgentService
 from app.services.approval_service import ApprovalService
 from app.services.thread_service import ThreadService
@@ -84,6 +85,7 @@ def test_agent_service_passes_thread_id_to_checkpointed_graph() -> None:
         message_repository=messages,
         run_repository=runs,
         approval_service=ApprovalService(ApprovalRepository(FakeCollection())),
+        write_repository=WriteRepository(FakeCollection()),
     )
 
     result = service.invoke(
@@ -218,6 +220,7 @@ def test_an_unreachable_database_is_reported_clearly() -> None:
     service = AgentService(
         graph=build_agent_graph(checkpointer=MemorySaver()),
         thread_service=ThreadService(ThreadRepository(database["threads"])),
+        write_repository=WriteRepository(database["writes"]),
     )
 
     with pytest.raises(PersistenceUnavailableError, match="AGENT_MONGO_URI"):

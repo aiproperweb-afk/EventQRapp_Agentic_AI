@@ -1,6 +1,6 @@
 ---
 title: "LGPSM Agentic AI: Implementation Playbook"
-subtitle: "Version 2.4 · 1 December 2026 · replaces the playbook of 27 October 2026"
+subtitle: "Version 2.5 · 1 December 2026 · replaces the playbook of 27 October 2026"
 ---
 
 # How to use it
@@ -23,8 +23,8 @@ subtitle: "Version 2.4 · 1 December 2026 · replaces the playbook of 27 October
 | 7 | Validation and sessions | Done |
 | 8 | Plan approval | Done |
 | 9 | Write tools | Done |
-| 10 | Execution and verification | Next |
-| 11 | Chat in web and app | |
+| 10 | Execution and verification | Done |
+| 11 | Chat in web and app | Next |
 | 12 | Hardening | |
 
 Dropped from version 1: ticket tiers and the ticket worker, the capacity requirement, the publish approval and publishing phase, four parallel model workers, and the model evaluator and optimiser (revisit with a stronger model).
@@ -43,9 +43,9 @@ Dropped from version 1: ticket tiers and the ticket worker, the capacity require
 - Keep the notebooks drawing from the real graphs and running; update README and `.env.example`.
 - Do not commit. End with changed files, test results, limits and open questions.
 
-# Done: phases 1–9
+# Done: phases 1–10
 
-Root graph (conversation, then planning); MongoDB checkpoints and agent records with expiring per-thread locks; intent and extraction with grounding and a rule-based fallback; questions with options for every detail still missing, unclear or unusable (title, category, date, start and end, location, host, contact number, invitation type, RSVP, food preference, sessions, guest count, description), answered by id or in free text; a typed EventPlan with sources, notes and the price estimate. Phase 6 added the agent HTTP API with sign-in through the backend, read tools, category and organizer matching, the administrator's switches and price, and the restrictions: redaction, refusals with steps, and a fixed list of allowed calls. Phase 7 added the validation rules (architecture 4.1), the return from planning to the questions, the entry-session confirmation and suggested sessions. Phase 8 added the review subgraph and the approvals route (architecture 7). Phase 9 added the four write tools, the write records that stop repeats, and the two allowed creations (architecture 6); nothing in the graph calls them yet. Checks: `pytest` (with `AGENT_TEST_BACKEND_DIR` for the real-backend contract tests, which create each approved plan on a local backend through the write tools), `ruff check app tests`, the nine notebooks.
+Root graph (conversation, then planning); MongoDB checkpoints and agent records with expiring per-thread locks; intent and extraction with grounding and a rule-based fallback; questions with options for every detail still missing, unclear or unusable (title, category, date, start and end, location, host, contact number, invitation type, RSVP, food preference, sessions, guest count, description), answered by id or in free text; a typed EventPlan with sources, notes and the price estimate. Phase 6 added the agent HTTP API with sign-in through the backend, read tools, category and organizer matching, the administrator's switches and price, and the restrictions: redaction, refusals with steps, and a fixed list of allowed calls. Phase 7 added the validation rules (architecture 4.1), the return from planning to the questions, the entry-session confirmation and suggested sessions. Phase 8 added the review subgraph and the approvals route (architecture 7). Phase 9 added the four write tools, the write records that stop repeats, and the two allowed creations (architecture 6); Phase 10 added the execution subgraph: approval now creates the event and sessions, reads them back and reports, with Try again or Stop here after a failure (architecture 4.2). Checks: `pytest` (with `AGENT_TEST_BACKEND_DIR` for the real-backend contract tests, which create each approved plan on a local backend, through the tools and through the conversation), `ruff check app tests`, the ten notebooks.
 
 # Phase 6: Connect (sign-in, API, platform reads)
 

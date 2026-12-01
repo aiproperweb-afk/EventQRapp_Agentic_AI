@@ -23,6 +23,7 @@ from app.graph.review.edits import apply_patch, read_change
 from app.graph.review.summary import render_summary
 from app.graph.state import EventAgentState
 from app.schemas.approval import Decision, PlanPatch
+from app.schemas.execution import Execution
 from app.schemas.questions import Option, Question
 from app.services.approval_service import current_approvals
 from app.services.platform import current_platform
@@ -109,9 +110,11 @@ def _question(state: EventAgentState) -> Question:
     choices = [(Decision.APPROVE, "Approve"), (Decision.EDIT, "Edit"), (Decision.REJECT, "Reject")]
     if revision >= MAX_REVISIONS:
         choices = [choice for choice in choices if choice[0] != Decision.EDIT]
+    # say what approving does: with a sign-in it creates the event in the same step
+    creates = " Approving creates the event straight away." if current_platform().user else ""
     return Question(id=APPROVAL_QUESTION, header="Decision", type="choice", allow_custom=revision < MAX_REVISIONS,
                     options=[Option(value=f"{decision}:{identifier}", label=label) for decision, label in choices],
-                    text=f"Do you approve version {revision} of this plan?")
+                    text=f"Do you approve version {revision} of this plan?{creates}")
 
 
 def ask_decision(state: EventAgentState) -> dict[str, Any]:
@@ -159,7 +162,12 @@ def _ask_again(note: str = "", step: str = "decide", **extra: Any) -> dict[str, 
 
 
 def _decided(state: EventAgentState, status: str) -> dict[str, Any]:
-    return {"status": status, "approval": {**state["approval"], "status": status}, "review": {}, "node_trace": ["apply_decision"]}
+    update = {"status": status, "approval": {**state["approval"], "status": status}, "review": {}, "node_trace": ["apply_decision"]}
+    if status == "approved":
+        # creating it is due; the turn of the approving reply is the one that may start writing
+        turn = (state.get("decision") or {}).get("turn")
+        update |= {"execution": Execution(approval_id=state["approval"]["approval_id"], turn=turn).model_dump(), "event_id": None}
+    return update
 
 
 def _back_to_the_questions(state: EventAgentState, **update: Any) -> dict[str, Any]:

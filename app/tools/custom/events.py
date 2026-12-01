@@ -108,6 +108,7 @@ def create_event(writer: Writer, *, thread_id: str, approval_id: str) -> EventWr
         return EventWritten(event_id=writer.created_event(thread_id, approval_id), outcome="already_recorded")
     if claim == "unfinished" and writer.now() - writer.records.get(key)["first_attempt_at"] >= KEY_LIFETIME:
         raise _unknown("it is too old to repeat safely.")
+    writer.records.sending(key, writer.now())
     try:
         data = writer.client.post(EVENTS, body, idempotency_key=key)
     except BackendError as exc:

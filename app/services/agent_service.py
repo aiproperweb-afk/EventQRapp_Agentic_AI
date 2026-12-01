@@ -13,11 +13,13 @@ from app.graph.state import EventAgentState
 from app.persistence.message_repository import MessageRepository
 from app.persistence.run_repository import RunRepository
 from app.persistence.thread_repository import ThreadRepository
+from app.persistence.write_repository import WriteRepository
 from app.services.agent_replies import build_reply, paused_status
 from app.services.approval_service import ApprovalService, use_approvals
 from app.services.platform import Platform, use_platform
 from app.services.privacy import privacy_notice, redact
 from app.services.thread_service import ThreadService
+from app.services.write_service import use_writes
 from app.utils.errors import AnswerError, PersistenceUnavailableError
 from app.utils.turn import use_turn
 
@@ -25,7 +27,7 @@ from app.utils.turn import use_turn
 _DECISION = re.compile(r"^(?:approve|edit|reject|keep):(?P<approval>[0-9a-f-]{36})$")
 # option values the agent itself made (a decision on a plan version, a platform id): ids hold digits that can look like a personal
 # number, so a value that is exactly one of these is left as it is
-_OWN_VALUE = re.compile(r"(?:(?:approve|edit|reject|keep):[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{24})")
+_OWN_VALUE = re.compile(r"(?:(?:approve|edit|reject|keep|retry|stop):[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{24})")
 _UNAVAILABLE = "The agent database cannot be reached. Check AGENT_MONGO_URI and that MongoDB is running."
 
 
@@ -39,12 +41,14 @@ class AgentService:
         message_repository: MessageRepository | None = None,
         run_repository: RunRepository | None = None,
         approval_service: ApprovalService | None = None,
+        write_repository: WriteRepository | None = None,
     ) -> None:
         self.graph = graph
         self._thread_service = thread_service
         self._message_repository = message_repository
         self._run_repository = run_repository
         self._approval_service = approval_service
+        self._write_repository = write_repository
 
     # the repositories connect to the database, so they are made on first use, not when the module is imported
     @property
@@ -70,6 +74,12 @@ class AgentService:
         if self._approval_service is None:
             self._approval_service = ApprovalService()
         return self._approval_service
+
+    @property
+    def writes(self) -> WriteRepository:
+        if self._write_repository is None:
+            self._write_repository = WriteRepository()
+        return self._write_repository
 
     def invoke(
         self,
@@ -100,7 +110,7 @@ class AgentService:
             removed += found
         safety = privacy_notice(list(dict.fromkeys(removed))) if removed else ""
         try:
-            with use_platform(platform), use_approvals(self.approvals):
+            with use_platform(platform), use_approvals(self.approvals), use_writes(self.writes):
                 result = self._run(thread_id, user_id, invocation_state, config, safety, clean_answers)
         except ConnectionFailure as exc:
             raise PersistenceUnavailableError(_UNAVAILABLE) from exc
@@ -118,6 +128,9 @@ class AgentService:
             interrupts = [i for task in snapshot.tasks for i in task.interrupts]
             if interrupts:
                 state = {**state, **self._paused_state(graph, config), "status": paused_status(interrupts), "__interrupt__": interrupts}
+            if (state.get("execution") or {}).get("status") == "due" and self.run_repository.is_held(thread_id):
+                # being created right now: neither the old question nor "interrupted" is true
+                state = {**state, "status": "in_progress", "__interrupt__": []}
             state["history"] = self.message_repository.list_for_thread(thread_id)
             return state
         except ConnectionFailure as exc:
@@ -208,7 +221,7 @@ class AgentService:
                 self.message_repository.create(thread_id, self._readable(content, answers, questions), "user")
 
             payload: Any = Command(resume={"message": content, "answers": answers, "turn": run_id}) if waiting else invocation_state
-            with use_turn(run_id):
+            with use_turn(run_id, renew=lambda: self.run_repository.acquire_thread_lock(thread_id, run_id)):
                 result = graph.invoke(payload, config=invocation_config)
 
             interrupts = result.get("__interrupt__")
@@ -226,6 +239,8 @@ class AgentService:
                 node_trace=(result.get("node_trace") or [])[earlier:],
                 usage=result.get("usage", {}),
             )
+            if result.get("event_id"):
+                self.thread_service.repository.set_event(thread_id, result["event_id"])
             self.thread_service.repository.touch(thread_id)
             return result
         except AnswerError:

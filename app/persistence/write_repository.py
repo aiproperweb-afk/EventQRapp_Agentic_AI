@@ -51,6 +51,10 @@ class WriteRepository:
         )
         return result.matched_count == 1
 
+    def sending(self, key: str, now: datetime) -> None:
+        """A request for it is about to be sent."""
+        self.collection.update_one({"_id": key}, {"$inc": {"attempts": 1}, "$set": {"last_attempt_at": now}})
+
     def done(self, key: str, result_id: str, now: datetime) -> None:
         self.collection.update_one({"_id": key}, {"$set": {"status": "done", "result_id": result_id, "last_attempt_at": now}})
 

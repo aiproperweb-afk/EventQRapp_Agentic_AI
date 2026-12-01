@@ -37,7 +37,8 @@ class AgentReply(BaseModel):
     thread_id: str
     status: Literal[
         "needs_input", "awaiting_approval", "approved", "rejected", "planning_failed", "general_query_handled", "update_event_deferred",
-        "manage_sessions_deferred", "max_iterations_reached", "not_permitted", "in_progress",
+        "manage_sessions_deferred", "max_iterations_reached", "not_permitted", "in_progress", "execution_paused", "completed",
+        "completed_with_differences", "execution_stopped",
     ]
     reply: str
     intent: str | None = None
@@ -46,6 +47,10 @@ class AgentReply(BaseModel):
     collected: dict[str, str] = Field(default_factory=dict, description="What the user has given so far, readable")
     plan: dict[str, Any] | None = None
     approval: dict[str, Any] | None = Field(default=None, description="The plan version being decided, or decided: approval_id, revision, status")
+    event_id: str | None = Field(default=None, description="The event on the platform, once it has confirmed creating it")
+    execution: dict[str, Any] | None = Field(
+        default=None, description="While and after creating: the steps with their status, the differences found, and whether it was read back"
+    )
     error: dict[str, Any] | None = None
     restricted: list[str] = Field(default_factory=list, description="Subjects in the last message the assistant refused")
 

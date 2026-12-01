@@ -80,5 +80,7 @@ class AgentWrite(BaseModel):
     # "started": it may or may not exist; "done": it exists; "refused": the platform said no and nothing was made
     status: Literal["started", "done", "refused"] = "started"
     result_id: str | None = None
+    # how many times it was set out to be sent
+    attempts: int = 0
     first_attempt_at: datetime
     last_attempt_at: datetime

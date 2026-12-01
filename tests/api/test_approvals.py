@@ -104,14 +104,13 @@ def test_approving_records_exactly_that_version(api: Harness) -> None:
 
     done = decide(api, body, "Approve")
 
-    assert done["status"] == "approved" and done["plan"] == body["plan"] and done["questions"] == []
+    # the approval is recorded, and the approved plan is then carried out (test_execution checks that)
+    assert done["status"] == "completed" and done["plan"] == body["plan"] and done["questions"] == []
     assert done["approval"] == {**body["approval"], "status": "approved"}
-    assert "version 1" in done["reply"] and "Nothing has been created yet" in done["reply"]
     (record,) = records(api)
     assert (record["status"], record["decider"]) == ("approved", ORGANIZER_ID) and record["decided_at"]
-    assert api.read(body["thread_id"]).json()["status"] == "approved"
+    assert api.read(body["thread_id"]).json()["status"] == "completed"
     assert api.read(body["thread_id"]).json()["history"][-2]["content"] == "Decision: Approve"
-    assert not [call for call in api.backend.calls if not call.startswith("GET")]
 
 
 def test_rejecting_discards_the_plan_and_the_next_message_starts_again(api: Harness) -> None:
@@ -193,8 +192,8 @@ def test_another_user_cannot_see_or_decide(api: Harness) -> None:
 
 
 # ---------------------------------------------------------------- the approvals route
-@pytest.mark.parametrize(("decision", "status"), [("approve", "approved"), ("reject", "rejected")])
-def test_the_route_decides_the_named_version(api: Harness, decision: str, status: str) -> None:
+@pytest.mark.parametrize(("decision", "status", "recorded"), [("approve", "completed", "approved"), ("reject", "rejected", "rejected")])
+def test_the_route_decides_the_named_version(api: Harness, decision: str, status: str, recorded: str) -> None:
     body = shown(api)
     identifier = body["approval"]["approval_id"]
 
@@ -202,7 +201,7 @@ def test_the_route_decides_the_named_version(api: Harness, decision: str, status
     view = api.client.get(f"/api/agent/approvals/{identifier}", headers={"Authorization": "Bearer organizer-token"}).json()
 
     assert reply.status_code == 200 and reply.json()["status"] == status
-    assert (view["status"], view["revision"], view["thread_id"], view["plan"]) == (status, 1, body["thread_id"], body["plan"])
+    assert (view["status"], view["revision"], view["thread_id"], view["plan"]) == (recorded, 1, body["thread_id"], body["plan"])
     assert "user_id" not in view and "digest" not in view
 
 
@@ -391,7 +390,7 @@ def test_a_thread_has_a_limited_number_of_versions(api: Harness, monkeypatch: py
     assert [o["label"] for o in second["questions"][0]["options"]] == ["Approve", "Reject"] and not second["questions"][0]["allow_custom"]
     again = say(api, second, "change the venue to Delhi")
     assert again["plan"]["location"]["name"] == "Mumbai" and "as often as one conversation allows" in again["reply"]
-    assert decide(api, again, "Approve")["status"] == "approved"
+    assert decide(api, again, "Approve")["status"] == "completed"
 
 
 def test_an_administrator_can_change_the_organizer(api: Harness) -> None:
@@ -427,7 +426,7 @@ def test_a_changed_price_needs_a_new_approval(api: Harness) -> None:
     assert second["status"] == "awaiting_approval" and second["approval"]["revision"] == 2
     assert second["plan"]["billing"]["rate_per_invitee"] == "5" and "differ from what you saw" in second["reply"]
     assert statuses(api) == ["superseded", "pending"]
-    assert decide(api, second, "Approve")["status"] == "approved"
+    assert decide(api, second, "Approve")["status"] == "completed"
 
 
 def test_a_switch_turned_off_needs_a_new_approval(api: Harness) -> None:
@@ -472,7 +471,7 @@ def test_a_plan_that_cannot_be_checked_is_not_approved(api: Harness, path: str) 
 
     assert reply["status"] == "awaiting_approval" and "cannot be approved yet" in reply["reply"] and statuses(api) == ["pending"]
     api.backend.failures.clear()
-    assert decide(api, reply, "Approve")["status"] == "approved"
+    assert decide(api, reply, "Approve")["status"] == "completed"
 
 
 def test_an_unmatched_type_is_matched_before_it_can_be_approved(api: Harness) -> None:
@@ -514,7 +513,7 @@ def test_a_failed_approval_can_be_sent_again(api: Harness) -> None:
 
     done = decide(api, first, "Approve")
 
-    assert done["status"] == "approved" and statuses(api) == ["approved"]
+    assert done["status"] == "completed" and statuses(api) == ["approved"]
 
 
 def test_a_failed_approval_followed_by_other_words_decides_nothing(api: Harness) -> None:
@@ -544,7 +543,7 @@ def test_a_failed_rejection_is_not_applied_to_an_approval(api: Harness, monkeypa
 
     done = decide(api, first, "Approve")
 
-    assert done["status"] == "approved" and statuses(api) == ["approved"]
+    assert done["status"] == "completed" and statuses(api) == ["approved"]
 
 
 def test_a_decision_that_was_saved_is_reported_after_a_failure(api: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -562,7 +561,10 @@ def test_a_decision_that_was_saved_is_reported_after_a_failure(api: Harness, mon
 
     after = say(api, first, "change the venue to Mumbai")
 
-    assert after["status"] == "approved" and after["plan"] == first["plan"] and statuses(api) == ["approved"]
+    # the decision stands; the turn that made it failed, so nothing is created until the user asks again
+    assert after["status"] == "execution_paused" and after["plan"] == first["plan"] and statuses(api) == ["approved"]
+    assert api.backend.sent == []
+    assert api.answer(first["thread_id"], execution=option(after, "Try again")).json()["status"] == "completed"
 
 
 def test_a_change_that_stops_halfway_still_ends_in_a_new_version(api: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -617,7 +619,7 @@ def check(api: Harness, body: dict, **change: Any) -> dict:
 
 def approved(api: Harness, message: str = COMPLETE) -> dict:
     body = shown(api, message)
-    assert decide(api, body, "Approve")["status"] == "approved"
+    assert decide(api, body, "Approve")["status"] == "completed"
     return body
 
 
@@ -731,7 +733,7 @@ def test_an_approval_id_is_never_mistaken_for_a_personal_number(api: Harness, mo
 
     done = decide(api, body, "Approve") if through == "answers" else post(api, identifier, decision="approve").json()
 
-    assert done["status"] == "approved", done
+    assert done["status"] == "completed", done
     assert "removed" not in done["reply"]
 
 

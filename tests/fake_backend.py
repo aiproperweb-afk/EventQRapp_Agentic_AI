@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -53,8 +54,8 @@ class FakeBackend:
         self.organizer_rate_endpoint = True
         # path -> a status code (or an exception) to answer a read with instead
         self.failures: dict[str, Any] = {}
-        # off, so that anything but the write tools' own tests fails loudly if it writes
-        self.accepts_writes = False
+        # off (or a rule saying when), so that a write nobody approved fails loudly
+        self.accepts_writes: bool | Callable[[], bool] = False
         self.events: dict[str, dict[str, Any]] = {}
         self.sessions: dict[str, list[dict[str, Any]]] = {}
         # (user, Idempotency-Key) -> the body first sent and the answer given (None while it is still running)
@@ -77,7 +78,8 @@ class FakeBackend:
         writing = request.method != "GET"
         if writing:
             allowed = request.method == "POST" and (path == EVENTS or EVENT_SESSIONS.fullmatch(path))
-            assert self.accepts_writes and allowed, "the agent only reads, except to create an approved event and its sessions"
+            open_ = self.accepts_writes() if callable(self.accepts_writes) else self.accepts_writes
+            assert open_ and allowed, "the agent only reads, except to create an approved event and its sessions"
         failure = None if writing else self.failures.get(path)
         if isinstance(failure, Exception):
             raise failure

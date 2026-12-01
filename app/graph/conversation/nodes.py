@@ -62,7 +62,10 @@ MAX_QUESTION_ROUNDS = 30
 # a reply the model gets wrong is asked for once more, then the rules take over
 MODEL_ATTEMPTS = 2
 # a run that ended in one of these has finished: the next request on the thread starts a new set of requirements
-FINISHED_STATUSES = ("ready_for_planning", "plan_ready", "approved", "rejected", "planning_failed", "max_iterations_reached")
+FINISHED_STATUSES = (
+    "ready_for_planning", "plan_ready", "approved", "rejected", "planning_failed", "max_iterations_reached", "completed",
+    "completed_with_differences", "execution_stopped",
+)
 # the status of a thread whose last turn stopped before a plan came out
 UNFINISHED = "unfinished"
 UNCLEAR_REPLY = "I could not tell which question that answers. Please answer each question below."
@@ -148,6 +151,8 @@ def load_thread(state: EventAgentState) -> dict[str, Any]:
         "validation": {},
         "event_plan": None,
         "planning_error": None,
+        "execution": {},
+        "event_id": None,
         "node_trace": ["load_thread"],
     }
     if state.get("user_request"):

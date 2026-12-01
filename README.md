@@ -2,10 +2,10 @@
 
 Python service for LGPSM, built with FastAPI and LangGraph.
 
-## What works today (playbook version 2, phases 1–9)
+## What works today (playbook version 2, phases 1–10)
 
-- **Root graph:** conversation subgraph, then planning subgraph once the requirements are complete; planning returns to the questions
-  when something has to be put right (at most three times in a run).
+- **Root graph:** conversation subgraph, then planning subgraph once the requirements are complete, the review of the plan, and the
+  execution of an approved one; planning returns to the questions when something has to be put right (at most three times in a run).
 - **Validation:** every rule the platform applies is checked by code (`design/ARCHITECTURE.md` 4.1); a problem is asked again with
   its reason.
 - **Suggested sessions:** when a number of sessions is asked for without names, "Suggest them" offers names from the model with
@@ -20,7 +20,7 @@ Python service for LGPSM, built with FastAPI and LangGraph.
   whether the user or the platform set it.
 - **Platform reads:** as the signed-in user: profile, categories, the administrator's switches, price and GST, organizers.
 - **Price:** set only by the administrator and never taken from the user. There are no ticket tiers and no capacity.
-- **Restrictions:** the assistant only plans new events. Payments and billing, passwords, personal data, accounts, invitations,
+- **Restrictions:** the assistant only plans and creates new events. Payments and billing, passwords, personal data, accounts, invitations,
   existing events, staff and settings are refused with the steps to do it yourself. Sensitive details typed by a user are removed
   before anything keeps them, and the backend client can make only a fixed list of calls. See `design/ARCHITECTURE.md` 2.4.
 - **Approval:** the plan is shown with each value's source, the price and what approving means, and the decision is asked as a
@@ -32,10 +32,14 @@ Python service for LGPSM, built with FastAPI and LangGraph.
   an approved plan, sending only what was approved. A repeated call creates nothing twice: the event carries the same
   `Idempotency-Key`, sessions are looked for before they are sent, and every creation is recorded. See
   `design/ARCHITECTURE.md` 6.1, including the two cases only the backend can close.
+- **Execution:** approving creates the event and then its sessions in the plan's order, reads them back and compares them with the
+  approved plan; only what was read back is reported as created and matching. A failure keeps what was made and asks **Try again**
+  (only the rest is sent) or **Stop here**; the same after a restart or a turn that died, and nothing is sent until the user
+  chooses. The reply ends with the event id and the next steps in the app (guests, then paying for and sending invitations).
+  See `design/ARCHITECTURE.md` 4.2.
 - **Persistence:** MongoDB checkpoints and agent records (threads, messages, runs, approvals, writes), one active run per thread.
 
-Not built yet: execution (10), chat screens (11), hardening (12). **Nothing is created from a conversation yet:** the write tools
-are tested on their own, and nothing in the graph or the API calls them.
+Not built yet: chat screens (11), hardening (12). **Approving a plan now creates a real event** on the backend the service points at.
 
 ## HTTP API
 
@@ -53,7 +57,8 @@ it is never stored or logged.
 | `POST /api/chat` | Old plain model chat, without sign-in or restrictions. **Off** unless `AGENT_ENABLE_PLAIN_CHAT=true`; local development only |
 
 The reply holds `thread_id`, `status`, `reply` (text to show), `intent`, `collected` (what is known so far), `questions`,
-`missing_fields`, `plan`, `approval` (`approval_id`, `revision`, `status`), `error` and `restricted`. Each question is:
+`missing_fields`, `plan`, `approval` (`approval_id`, `revision`, `status`), `event_id`, `execution` (while and after creating: `steps`
+with their status and attempts, `differences`, and `checked`, whether it was read back), `error` and `restricted`. Each question is:
 
 ```json
 {"id": "start_time", "header": "Start time", "type": "time", "text": "What time does it start?",
@@ -65,7 +70,7 @@ Errors: 401 sign in again, 403 not allowed (check-in staff cannot create events)
 still running or answers sent when nothing was asked, 422 invalid request or an answer to a question that was not asked, 429 too many requests, 503 backend or database unavailable.
 
 **Where the backend is:** `AGENT_LGPSM_BACKEND_BASE_URL`. The default is the deployed server; point it at a local or test backend
-while developing, because users' tokens are sent there and the write tools create events there.
+while developing, because users' tokens are sent there and approving a plan creates events there.
 
 ## Design documents
 
@@ -77,6 +82,10 @@ When the platform's rules change, update these two files in the same change as t
 
 While `status` is `awaiting_approval`, send the chosen option's `value` as the answer to `approval` (it names the plan version), or a
 change as `message`. A typed "yes" or "approve" decides nothing.
+
+While `status` is `execution_paused`, send the chosen option's `value` as the answer to `execution` (Try again or Stop here). When it
+carries no question (the turn that was creating it failed), send any message to be asked. A reading made while a run is creating
+says `in_progress`.
 
 ## Using the service from code
 
@@ -92,7 +101,11 @@ Without a `platform` argument the agent cannot ask the backend: the category sta
 |---|---|
 | `needs_input` | Paused; `__interrupt__[0].value` holds `questions`, `collected`, `missing_fields` and `question` (as text). Reply on the same thread with `answers={...}` and/or `user_request`. |
 | `awaiting_approval` | Paused on a plan; `__interrupt__[0].value` holds `plan`, `approval`, the question (`approval`, or `edit_request` after Edit) and the summary as text. |
-| `approved` | `event_plan` holds the approved plan. Nothing is created yet (phase 10). |
+| `completed` | The event and sessions are on the platform and were read back matching the plan; `event_id` holds the event. |
+| `completed_with_differences` | Created and read back, but something differs; the reply and `execution.differences` say what. |
+| `execution_paused` | A step failed or was interrupted; `__interrupt__[0].value` holds the question `execution` (Try again, Stop here). |
+| `execution_stopped` | Ended before everything was created and checked; the reply says what is on the platform. |
+| `approved` | Approved without a signed-in `platform` (code, notebooks): nothing was created. |
 | `rejected` | The plan was discarded. |
 | `planning_failed` | `planning_error` holds `code`, `message`, `fields`, `details`: a problem remained after three returns to the questions, or the data was unusable. |
 | `general_query_handled`, `update_event_deferred`, `manage_sessions_deferred` | Not an event-creation request. |
@@ -106,8 +119,8 @@ requirements. `user_id` is required and must come from authentication, never fro
 
 - `app/api/`: HTTP routes.
 - `app/core/`: application configuration.
-- `app/graph/`: state, root graph, `conversation/`, `planning/` (with `validation.py`), `review/` (approval and edits); `execution/` is a
-  placeholder.
+- `app/graph/`: state, root graph, `conversation/`, `planning/` (with `validation.py`), `review/` (approval and edits), `execution/`
+  (creating, reading back, reporting).
 - `app/schemas/`: requirement, plan, chat and persistence models.
 - `app/prompts/`: prompts (intent, extraction, description suggestion; the rest are placeholders).
 - `app/persistence/`: MongoDB checkpointer, repositories and indexes.
@@ -129,8 +142,8 @@ Needs for the real flow: MongoDB (`AGENT_MONGO_URI`) and Ollama with `AGENT_LLM_
 ```bash
 pytest                                                   # no model or database needed
 AGENT_TEST_MONGO_URI=mongodb://localhost:27017 pytest    # adds the database tests (throw-away database, dropped afterwards)
-# also runs the real backend locally in test mode (its .env is not read): checks the read and write tools, creating each approved
-# plan on it, with lost answers and repeats
+# also runs the real backend locally in test mode (its .env is not read): checks the read and write tools and the execution of
+# approved plans, with lost answers, turns that die and repeats
 AGENT_TEST_BACKEND_DIR=../Project/Backend/LGPSM-backend AGENT_TEST_MONGO_URI=mongodb://localhost:27017 pytest
 ruff check app tests
 ```
@@ -141,7 +154,7 @@ ruff check app tests
 python notebooks/notebook_support.py            # in the terminal, against the stand-in backend; add --model to use Ollama
 ```
 
-Pick an option by its number or type an answer. Nothing is sent anywhere and nothing is created.
+Pick an option by its number or type an answer. Nothing is sent anywhere: an approved plan is created only inside the stand-in.
 
 ### Notebooks (visual checks)
 

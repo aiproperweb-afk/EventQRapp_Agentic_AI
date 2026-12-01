@@ -1,4 +1,4 @@
-"""Opt-in: the read and write tools and the agent API against the real backend, run locally on a throw-away database.
+"""Opt-in: the tools, the execution of approved plans and the agent API against the real backend, run locally on a throw-away database.
 
     AGENT_TEST_BACKEND_DIR=../Project/Backend/LGPSM-backend AGENT_TEST_MONGO_URI=mongodb://127.0.0.1:27017 pytest tests/contract
 
@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import MemorySaver
 from pymongo import MongoClient
 
-from app.api.deps import get_agent_service
+from app.api.deps import backend_transport, get_agent_service
 from app.core.config import get_settings
 from app.graph.graph import build_agent_graph
 from app.graph.planning.validation import requirement_problems
@@ -71,7 +71,7 @@ def backend() -> Iterator[dict]:
     try:
         for line in process.stdout:
             if line.startswith('{"ready"'):
-                yield json.loads(line)
+                yield json.loads(line) | {"database": environment["ATLAS_URL"]}
                 break
         else:
             pytest.fail("The backend did not start (see its messages above).")
@@ -126,6 +126,7 @@ def memory_service() -> AgentService:
             graph=build_agent_graph(checkpointer=MemorySaver()), thread_service=ThreadService(ThreadRepository(FakeCollection())),
             message_repository=MessageRepository(FakeCollection()), run_repository=RunRepository(FakeCollection(), FakeCollection()),
             approval_service=ApprovalService(ApprovalRepository(FakeCollection())),
+            write_repository=WriteRepository(FakeCollection()),
         ))
     return _SERVICE[0]
 
@@ -230,15 +231,16 @@ def write_records() -> Iterator[WriteRepository]:
 
 
 @pytest.fixture
-def api(backend: dict, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+def api(backend: dict, write_records: WriteRepository, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setattr(get_settings(), "lgpsm_backend_base_url", backend["url"])
+    monkeypatch.setattr(memory_service(), "_write_repository", write_records)
     app.dependency_overrides[get_agent_service] = memory_service
     yield TestClient(app)
     app.dependency_overrides.clear()
 
 
-def approve(api: TestClient, backend: dict, message: str, who: str = "organizer") -> dict:
-    """A conversation taken to an approved plan; whatever a sentence did not settle is answered as a user would."""
+def planned(api: TestClient, backend: dict, message: str, who: str = "organizer") -> dict:
+    """A conversation taken to a plan awaiting its decision; whatever a sentence did not settle is answered as a user would."""
     answers = {"location": "Pune " * 9 + "Hall!", "host_name": "S" * 100, "title": "Soil " * 9 + "Meet!", "session_order": "TIME"}
     headers = {"Authorization": f"Bearer {backend['tokens'][who]}"}
     body = api.post("/api/agent/threads", json={"message": message}, headers=headers).json()
@@ -248,10 +250,28 @@ def approve(api: TestClient, backend: dict, message: str, who: str = "organizer"
         reply = {q["id"]: answers.get(q["id"]) or q["options"][0]["value"] for q in body["questions"]}
         body = api.post(f"/api/agent/threads/{body['thread_id']}/messages", json={"answers": reply}, headers=headers).json()
     assert body["status"] == "awaiting_approval", (message, body)
+    return body
+
+
+def approve(api: TestClient, backend: dict, message: str, who: str = "organizer") -> dict:
+    """An approved plan that has not been carried out, for calling the tools directly."""
+    body = planned(api, backend, message, who)
     approval = body["approval"]["approval_id"]
-    decided = api.post(f"/api/agent/approvals/{approval}", json={"decision": "approve"}, headers=headers).json()
-    assert decided["status"] == "approved", (message, decided)
-    return {"thread_id": body["thread_id"], "approval_id": approval, "plan": decided["plan"]}
+    approvals = memory_service().approvals
+    approvals.decide(approval, "approved", approvals.get(approval)["user_id"])
+    return {"thread_id": body["thread_id"], "approval_id": approval, "plan": body["plan"]}
+
+
+def choose(api: TestClient, backend: dict, body: dict, label: str, who: str = "organizer") -> dict:
+    """Pick the option shown with this label, as a button would."""
+    (question,) = body["questions"]
+    value = next(o["value"] for o in question["options"] if o["label"] == label)
+    reply = api.post(
+        f"/api/agent/threads/{body['thread_id']}/messages", json={"answers": {question["id"]: value}},
+        headers={"Authorization": f"Bearer {backend['tokens'][who]}"},
+    )
+    assert reply.status_code == 200, reply.text
+    return reply.json()
 
 
 def writer(backend: dict, records: WriteRepository, who: str = "organizer", transport: httpx.BaseTransport | None = None) -> Writer:
@@ -265,7 +285,10 @@ def events_on_the_platform(backend: dict) -> int:
 
 
 class Lossy(httpx.BaseTransport):
-    """Delivers each request to the real backend, then loses or spoils the answer to the next writes."""
+    """Delivers each request to the real backend, then loses or spoils the answer to the next writes.
+
+    "ok" leaves an answer as it is; "die" stops the agent's turn there, as a crash would.
+    """
 
     def __init__(self, *spoil: str) -> None:
         self.spoil = list(spoil)
@@ -277,9 +300,12 @@ class Lossy(httpx.BaseTransport):
             reply.read()
         if request.method == "POST":
             self.replayed.append(reply.headers.get("Idempotent-Replay"))
-            if self.spoil:
-                if self.spoil.pop(0) == "timeout":
-                    raise httpx.ReadTimeout("the answer was lost", request=request)
+            how = self.spoil.pop(0) if self.spoil else "ok"
+            if how == "timeout":
+                raise httpx.ReadTimeout("the answer was lost", request=request)
+            if how == "die":
+                raise RuntimeError("the agent stopped")
+            if how == "garble":
                 return httpx.Response(201, text="<html>")
         return reply
 
@@ -410,6 +436,74 @@ def test_the_platforms_refusal_is_reported_and_leaves_nothing(backend: dict, api
     # someone else's approval is no approval
     with pytest.raises(ApprovalRequiredError):
         create_event(writer(backend, write_records), **which)
+
+
+def test_approving_in_the_conversation_creates_each_event_once_and_checks_it(
+    backend: dict, api: TestClient, write_records: WriteRepository
+) -> None:
+    for case, message in ACCEPTED.items():
+        body = planned(api, backend, message)
+        before = events_on_the_platform(backend)
+
+        done = choose(api, backend, body, "Approve")
+
+        assert (done["status"], done["execution"]["differences"], done["execution"]["checked"]) == ("completed", [], True), (case, done["reply"])
+        assert events_on_the_platform(backend) == before + 1, case
+        which = {"thread_id": body["thread_id"], "approval_id": body["approval"]["approval_id"]}
+        check_stored(writer(backend, write_records), which, done["plan"], done["event_id"])
+
+
+def test_an_administrators_approval_creates_for_the_organizer(backend: dict, api: TestClient, write_records: WriteRepository) -> None:
+    body = planned(api, backend, f"{TWO_SESSIONS}, for organizer Asha Organizer", "admin")
+
+    done = choose(api, backend, body, "Approve", "admin")
+
+    assert (done["status"], done["execution"]["differences"]) == ("completed", []), done["reply"]
+    assert done["plan"]["organizer"]["organizer_id"] == backend["organizerId"]
+
+
+@pytest.mark.parametrize("number", [1, 2, 3])
+def test_a_turn_that_dies_during_any_write_ends_with_one_event_on_the_real_backend(
+    backend: dict, api: TestClient, write_records: WriteRepository, number: int
+) -> None:
+    body = planned(api, backend, TWO_SESSIONS)
+    before = events_on_the_platform(backend)
+    lossy = Lossy(*["ok"] * (number - 1), "die")
+    app.dependency_overrides[backend_transport] = lambda: lossy
+    headers = {"Authorization": f"Bearer {backend['tokens']['organizer']}"}
+    approval = next(o["value"] for o in body["questions"][0]["options"] if o["label"] == "Approve")
+    messages = f"/api/agent/threads/{body['thread_id']}/messages"
+    with pytest.raises(RuntimeError):
+        api.post(messages, json={"answers": {"approval": approval}}, headers=headers)
+
+    asked = api.post(messages, json={"message": "hello"}, headers=headers).json()
+    assert asked["status"] == "execution_paused", asked
+    done = choose(api, backend, asked, "Try again")
+
+    assert (done["status"], done["execution"]["differences"]) == ("completed", []), done["reply"]
+    assert events_on_the_platform(backend) == before + 1
+    which = {"thread_id": body["thread_id"], "approval_id": body["approval"]["approval_id"]}
+    check_stored(writer(backend, write_records), which, done["plan"], done["event_id"])
+
+
+def test_an_account_verified_after_a_refusal_can_try_again(backend: dict, api: TestClient) -> None:
+    body = planned(api, backend, ONE_SESSION, "newcomer")
+    before = events_on_the_platform(backend)
+
+    refused = choose(api, backend, body, "Approve", "newcomer")
+
+    assert refused["status"] == "execution_paused" and "Verify your email address" in refused["reply"], refused
+    assert events_on_the_platform(backend) == before
+    with MongoClient(backend["database"]) as client:
+        users = client.get_default_database()["users"]
+        users.update_one({"email": "farid@contract.test"}, {"$set": {"emailConfirmedAt": datetime.now(ZoneInfo("UTC"))}})
+    try:
+        done = choose(api, backend, refused, "Try again", "newcomer")
+    finally:
+        with MongoClient(backend["database"]) as client:
+            client.get_default_database()["users"].update_one({"email": "farid@contract.test"}, {"$unset": {"emailConfirmedAt": ""}})
+
+    assert done["status"] == "completed" and events_on_the_platform(backend) == before + 1, done
 
 
 def test_the_write_records_are_claimed_once_on_a_real_database(write_records: WriteRepository) -> None:

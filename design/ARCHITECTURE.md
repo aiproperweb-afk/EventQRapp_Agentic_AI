@@ -1,6 +1,6 @@
 ---
 title: "Event Creation Agent: Architecture"
-subtitle: "Version 2.4 · 1 December 2026 · replaces version 1.0"
+subtitle: "Version 2.5 · 1 December 2026 · replaces version 1.0"
 ---
 
 # 1. What changed since version 1
@@ -61,7 +61,7 @@ After invitations are sent or cards are made, an event can no longer be edited. 
 
 ## 2.4 What the assistant may do, and what it refuses
 
-**It may:** hold a conversation to plan a *new* event; read the signed-in user's name and role, the category list, the event switches and that organizer's price per guest and GST (to estimate cost); for administrators, find the organizer; later, after approval, create the event and its sessions.
+**It may:** hold a conversation to plan a *new* event; read the signed-in user's name and role, the category list, the event switches and that organizer's price per guest and GST (to estimate cost); for administrators, find the organizer; after approval, create the event and its sessions and read them back.
 
 **It refuses**, replying *"I am not permitted to … This protects your privacy and follows our policy, but I can tell you the steps:"* followed by the steps on the platform's own screens:
 
@@ -116,9 +116,9 @@ Principles: the user's words and choices are the only source of event details, a
 1. **Conversation.** Load the thread, screen the message and answers against the restrictions (section 2.4), detect the intent, take the answers and read the message, match the category (and an administrator's organizer) to the platform, write a description if one was asked for, ask for what is missing (section 2.5). Other requests never start event creation.
 2. **Planning.** Read the platform's switches and the organizer's price, check every rule (section 4.1), build the plan with code from the answers. Anything the user can put right goes back to step 1 as a question, at most three times in one run.
 3. **Review.** Show the plan with sources, notes and the price. Approve, edit or reject (section 7). An edit returns to step 1 for whatever it leaves open, then to step 2.
-4. **Execution.** Create the event once, create its sessions, read both back and compare, report the link and the next steps (add guests, send).
+4. **Execution.** Create the event once, create its sessions, read both back and compare, report the event id and the next steps (add guests, send). See 4.2.
 
-Built today: conversation, validation, planning and approval, signed in against the backend and served over HTTP (playbook phases 1–8), and the write tools (phase 9). Nothing in the graph calls the write tools yet: execution is phase 10.
+Built today: all four steps, signed in against the backend and served over HTTP (playbook phases 1–10). Chat screens (11) and hardening (12) follow.
 
 ## 4.1 Validation
 
@@ -141,11 +141,30 @@ Code only (`app/graph/planning/validation.py`). The conversation asks again with
 
 A card design's shorter title limit is not checked: no card is chosen, and the standard card has none. When the category list cannot be read, the plan says the type is not matched; it cannot be approved until it is checked.
 
+## 4.2 Execution
+
+Code only (`app/graph/execution/`); the model takes no part. It starts in the same turn as the approval, when the user is signed in (without a sign-in the plan stays `approved` and nothing is made).
+
+1. **Create** the event, then each session in the plan's order (the first is the entry session), through the write tools (6). Each step has a status (`pending`, `done`, `failed`, `unknown`: it may have been made), the number of attempts and its key, read from the agent's write records, so they are the same after a restart.
+2. **Read back** the event and its sessions and compare every detail the plan decides: status, name, description, type, organizer, location, host, contact, times, invitation type, RSVP and when it closes, food preference and choices, and each session (missing, repeated, at other times, or not in the plan). Success is reported only after this.
+3. **Report** the event id and the next steps in the app: check the card design and entry rules, add guests, then pay for and send invitations (or download printed cards). Differences are listed as they are.
+
+| When | What happens |
+|---|---|
+| A step fails | Nothing more is sent. The reply says where each step stands and why, and asks **Try again** or **Stop here** |
+| Try again | Only what is not done is sent. Offered up to 10 times |
+| Stop here | Ends. What is on the platform is read back and reported; if the event's request was never answered, the user is told to check before creating it again |
+| Nothing can be done (the approval no longer holds; an unanswered event too old to repeat) | Ends the same way, without asking |
+| Reading back fails | Not reported as success: Try again reads again |
+| A turn dies, or the service restarts | The next message only asks. A step writes only in the turn whose reply asked for it (Approve or Try again), so a reply replayed by the graph never writes |
+
+Only the offered option counts: typed words, another plan's option, or an option sent with a message resume nothing, and restricted requests are still refused. While a plan is unfinished the thread takes no new event. A long creation renews its hold on the thread before every step, and stops if another run has taken it. A plan approved before this existed is never created by itself.
+
 # 5. State, plan and status
 
-API: `POST /api/agent/threads` (a message), `POST /api/agent/threads/{id}/messages` (a message, `answers` by question id, or both), `GET /api/agent/threads/{id}`, and `GET`/`POST /api/agent/approvals/{id}` (one plan version; approve, edit or reject), each with the user's LGPSM bearer token. A reply that needs input carries the questions with their options and what has been collected.
+API: `POST /api/agent/threads` (a message), `POST /api/agent/threads/{id}/messages` (a message, `answers` by question id, or both), `GET /api/agent/threads/{id}`, and `GET`/`POST /api/agent/approvals/{id}` (one plan version; approve, edit or reject), each with the user's LGPSM bearer token. A reply that needs input carries the questions with their options and what has been collected; while and after creating, it also carries the event id and the steps.
 
-State: thread and user ids, messages, requirements, missing fields with reasons, pending questions, readings waiting to be confirmed, what planning handed back and how often, plan, planning error, approval (id, version, status), errors, node trace, question rounds, status; later event id and execution steps. A turn that stops after the questions but before a plan (an expired sign-in, a restart) keeps the details, and the next message continues it.
+State: thread and user ids, messages, requirements, missing fields with reasons, pending questions, readings waiting to be confirmed, what planning handed back and how often, plan, planning error, approval (id, version, status), execution (steps, rounds, failure, differences), event id, errors, node trace, question rounds, status. A turn that stops after the questions but before a plan (an expired sign-in, a restart) keeps the details, and the next message continues it.
 
 **EventPlan (version 3):** title, description, category (resolved or unresolved), location, host (name, number), schedule with time zone, invitation type, RSVP, food preference, sessions, billing (rate, GST, source of the rate, expected guests, estimate), a source for every value (the user or the platform; nothing is "suggested"), and notes to read before creating.
 
@@ -153,7 +172,12 @@ State: thread and user ids, messages, requirements, missing fields with reasons,
 |---|---|
 | `needs_input` | Waiting for an answer |
 | `awaiting_approval` | A valid plan is shown and a decision is asked |
-| `approved` | The user approved that version; nothing is created from the conversation until execution is built |
+| `approved` | Approved with no sign-in to create it with (code and notebooks only) |
+| `execution_paused` | Creating stopped: Try again or Stop here is asked (4.2) |
+| `completed` | Created, read back, and matching the approved plan |
+| `completed_with_differences` | Created and read back; the differences are listed |
+| `execution_stopped` | Ended before everything was created and checked |
+| `in_progress` | A run is working on the thread |
 | `rejected` | The plan was discarded |
 | `planning_failed` | Structured error (code, message, fields, details): a problem remained after three returns to the questions, or the data was not usable at all |
 | `general_query_handled`, `update_event_deferred`, `manage_sessions_deferred` | Not event creation |
@@ -195,13 +219,13 @@ The agent keeps one record for each thing it sets out to create (`agent_writes`:
 
 One approval, of an exact plan version, stored with its snapshot and a fingerprint of it (`agent_approvals`: `pending`, then `approved`, `rejected` or `superseded`).
 
-**What is shown:** every detail with its source, the price per guest and GST (e-mail invitations are free), any estimate, the notes, and that *the event is live once created; guests receive nothing until you send invitations*.
+**What is shown:** every detail with its source, the price per guest and GST (e-mail invitations are free), any estimate, the notes, that *the event is live once created; guests receive nothing until you send invitations*, and, to a signed-in user, that *approving creates the event straight away*.
 
 **How it is decided**
 
 | The user | Result |
 |---|---|
-| Picks **Approve** | The platform is checked again as it is now. Unchanged: approved. A figure or switch differs: a new version is shown. Something no longer allowed: it is asked about |
+| Picks **Approve** | The platform is checked again as it is now. Unchanged: approved, and created in the same turn (4.2). A figure or switch differs: a new version is shown. Something no longer allowed: it is asked about |
 | Picks **Reject** | Discarded; the next message starts a new event |
 | Picks **Edit** | Asked what to change: pick a detail (it is asked again) or type the change |
 | Types a change | Screened like any message (2.4), read by rule into a typed patch. Only what it changes or leaves open is asked; the new version needs its own approval |
@@ -230,7 +254,7 @@ Reading a change uses no model. A part that cannot be read is said, and a value 
 | Backend timeout or 5xx | Reads, and the event request with its key: retry up to twice with backoff. A session request is sent once (6.1) |
 | Backend 4xx or 403 | No retry; ask the user or stop |
 | A write without a usable answer | Taken as neither done nor failed: the record stays, and 6.1 decides what may be sent again |
-| Partial execution | Keep what was created, resume only the failed steps, never a second event |
+| Partial execution | Keep what was created, resume only the failed steps, never a second event (4.2) |
 
 # 9. Open decisions
 

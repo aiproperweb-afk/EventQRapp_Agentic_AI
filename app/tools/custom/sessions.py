@@ -101,6 +101,7 @@ def create_session(writer: Writer, *, thread_id: str, approval_id: str, index: i
         # the earlier request may have arrived since the list was read
         if existing := _find(writer, event_id, wanted):
             return keep(existing.session_id, "found")
+    writer.records.sending(key, writer.now())
     try:
         data = writer.client.post(f"{EVENTS}/{event_id}/sessions", session_payload(wanted))
         session_id = understood(SessionRecord, data, "the new session", written=True).session_id

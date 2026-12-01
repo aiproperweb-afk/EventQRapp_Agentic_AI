@@ -1,6 +1,6 @@
 """Review subgraph assembly (Phase 8): record the plan, ask for a decision, act on it.
 
-An approved or rejected plan ends here (execution is Phase 10). A change ends with `needs_correction`, and the root graph returns to the
+An approved or rejected plan ends here (the root graph then carries out an approved one). A change ends with `needs_correction`, and the root graph returns to the
 conversation; the new version comes back for its own approval.
 """
 
