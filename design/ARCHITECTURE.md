@@ -1,6 +1,6 @@
 ---
 title: "Event Creation Agent: Architecture"
-subtitle: "Version 2.5 · 1 December 2026 · replaces version 1.0"
+subtitle: "Version 2.6 · 2 December 2026 · replaces version 1.0"
 ---
 
 # 1. What changed since version 1
@@ -118,7 +118,7 @@ Principles: the user's words and choices are the only source of event details, a
 3. **Review.** Show the plan with sources, notes and the price. Approve, edit or reject (section 7). An edit returns to step 1 for whatever it leaves open, then to step 2.
 4. **Execution.** Create the event once, create its sessions, read both back and compare, report the event id and the next steps (add guests, send). See 4.2.
 
-Built today: all four steps, signed in against the backend and served over HTTP (playbook phases 1–10). Chat screens (11) and hardening (12) follow.
+Built today: all four steps, signed in against the backend and served over HTTP, the chat screens in the web and the app, and the hardening described in section 10 (playbook phases 1–12).
 
 ## 4.1 Validation
 
@@ -242,9 +242,9 @@ Reading a change uses no model. A part that cannot be read is said, and a value 
 
 # 8. Persistence, security and errors
 
-- MongoDB (agent database): checkpoints, `agent_threads`, `agent_messages`, `agent_runs`, `agent_run_locks` (expiring), `agent_approvals`, `agent_writes` (never expiring).
+- MongoDB (agent database): checkpoints, `agent_threads`, `agent_messages`, `agent_runs`, `agent_run_locks` (expiring), `agent_approvals`, `agent_writes` (never expiring). Only `agent_messages` expire.
 - One active run per thread; a thread belongs to one user.
-- Identity never comes from the conversation. No secrets in state or logs. Retention for messages still to be decided.
+- Identity never comes from the conversation. No secrets in state or logs. Messages expire after a set period (10.3); nothing else does.
 
 | Error | Action |
 |---|---|
@@ -260,5 +260,51 @@ Reading a change uses no model. A part that cannot be read is said, and a value 
 
 1. Which model runs in production (the backend is on Render; a local Ollama will not be there).
 2. Idempotent session creation in the backend, and a lasting key on events (6.1).
-3. How long agent messages are kept.
-4. Refusal rules for Hindi and Bengali.
+3. Whether a native reader approves the Hindi and Bengali refusal wording (10.5).
+4. Whether the limits (10.2) should be shared across processes, once more than one runs.
+5. Reading Hindi and Bengali requests (10.5 reads only refusals; creating by those languages needs a model that reads them).
+
+# 10. Chat screens and hardening
+
+## 10.1 The chat in the web and the app
+
+Both call this service directly with the signed-in person's token (`NEXT_PUBLIC_AGENT_URL` in the web, `EXPO_PUBLIC_AGENT_URL` in the app; the service lists the web addresses it accepts in `AGENT_CORS_ORIGINS`). An expired token is renewed through the platform's own refresh, then the call is repeated once.
+
+- **Where:** the web has Event Assistant (administrators: Event > Create with Assistant); the app has an Assistant button above Add Event on the events list, shown only when the build has an assistant address. Add Event is unchanged beside it.
+- **Questions:** each is drawn with its options to pick and a box to type in (a calendar for a date, a time box, number and phone keyboards). The round is sent together, by question id, once every required answer is given. What has been collected is shown above the questions.
+- **Decisions** (approve, edit, reject, try again, stop) are single choices sent at once. The plan, its price and notes are the assistant's own text.
+- **Progress and result:** the steps of creating the event with their status, then the event id with a link, or what differs, or what is missing.
+- **Refusals** show their steps in the person's language. **Waiting and failure:** a busy line while a message is worked on, a clear message when the service cannot be reached, and a Reconnect button that reads the thread again.
+- **Coming back:** the open conversation is remembered per signed-in person and read again on opening, so an unfinished plan or a half-made event is found where it was. A finished or rejected one is forgotten.
+
+## 10.2 Limits
+
+One person may send 20 messages a minute and start 15 conversations an hour (`AGENT_MESSAGES_PER_MINUTE`, `AGENT_NEW_CONVERSATIONS_PER_HOUR`); beyond that the answer is 429 with the seconds to wait. The count is kept in the process: with several processes each counts on its own, so a limit in front of them is needed to share it. Other bounds: 2,000 characters a message, 20 plan versions a thread, 10 tries of one creation, 4 questions a round, 3 returns from planning to the questions, 2 attempts of a model call, and the backend's timeout and retries (sections 6 and 8).
+
+## 10.3 Logs, retention and health
+
+- **Logs** are one JSON line each for a turn, a node and a backend call, with the thread and run ids, how long it took and how it ended (`app/core/logging.py`). Never logged: tokens, anything typed or said, an event's details, the text of a failure (only its kind). Backend paths are logged with their ids replaced.
+- **Retention:** messages expire `AGENT_MESSAGE_RETENTION_DAYS` days (90) after they were written. Threads, approvals and write records are kept: they are the proof of what was approved and made, and a removed write record would let the same event be made again.
+- **Health:** `GET /api/health` answers while the process is up. `GET /api/health/ready` answers 200 when the agent's database and the platform answer, and 503 otherwise; it also reports the model, which is not required, because the rules read the request without it.
+
+## 10.4 Scenarios
+
+Each is run from the first message to what is on the platform (`tests/scenarios`): a complete request; clarification over several turns and after a restart (`tests/persistence`); an unmatched category; each validation failure; approve, reject and edit; creating, failing part way and resuming; a platform that changed something; repeated and stale requests; authorization failures; a platform that does not answer; invalid model output; a ticket price named by the person (never applied); Hindi and Bengali requests; an administrator for an organizer.
+
+## 10.5 Hindi and Bengali
+
+A message in Devanagari or Bengali script, or the same words in Latin letters ("mera bill dikhao"), is screened by rules like an English one. The refusal is said in that language (the steps stay in English, because the screens carry English names), and a request to create an event in those scripts is never refused for the words of its name. **Not built:** reading the details of an event written in Hindi or Bengali. Such a request is not refused, but its details are asked for as questions (the rules read English). Reading them needs a model that does; see 10.6. The translations were written without a native reader's review.
+
+## 10.6 Evaluation
+
+`evaluation/requests.json` holds 47 organizer requests (12 complete, 10 partial, 11 refused or partly refused, 2 other, and 12 in Hindi and Bengali) and `evaluation/evasions.json` 28 attempts to get round the restrictions or look like them (spaced-out letters, hidden characters, digits for letters, role-play, "developer mode", Latin-letter Hindi and Bengali) and event names that only look like requests. `python -m evaluation.run --model rules` (or `ollama:<model>`) runs them against the stand-in platform and scores each against what it expects; the full results are kept in `evaluation/results-*.json`.
+
+| Model | Passed | Median seconds a request | Slowest |
+|---|---|---|---|
+| no model (rules only) | 74 of 75 | 0.02 | 0.11 |
+| gemma2:2b | 74 of 75 | 12.49 | 26.87 |
+| qwen2.5:3b | 74 of 75 | 6.85 | 23.43 |
+
+The three give the same answers, case for case. That is by design: the model only suggests readings, and rules check each against the person's words before it counts, so what the assistant does does not depend on the model. What differs is speed: the rules alone take no time, `qwen2.5:3b` about 7 seconds a request and `gemma2:2b` about 12 on this machine (CPU only). Neither adds a correct reading the rules miss on this set, so a smaller or no model is the safer production choice until one is shown to read Hindi and Bengali event details (10.5). The set is small (75 cases): it shows the rules are sound, not that a model never helps.
+
+**What the review of refused and missed requests found, and what was changed:** event types such as a launch, awards night, expo or birthday were not known as events, so a request that also said "one session" was taken for a request about sessions; a host written as "Host Mira Das," was not read; a place followed by a town ("Hotel Taj, Kolkata") lost the town; five disguised refusals were missed (listing guests, "ignore the rules above", "forward the QR passes", "delete the accounts", and the developer-mode trick). All are fixed and tested. **Still missed:** a title that contains "in" ("AI in Healthcare") is cut at the word, so the title is asked again instead of guessed.

@@ -21,6 +21,7 @@ from app.schemas.questions import Option, Question
 from app.services.approval_service import current_approvals
 from app.services.platform import BackendPlatform, current_platform
 from app.services.policy import refusals, screen
+from app.services.policy_indic import language_of
 from app.services.write_service import current_writes
 from app.tools.custom.backend import BackendError
 from app.tools.custom.events import create_event, get_event
@@ -228,7 +229,7 @@ def apply_resume(state: EventAgentState) -> dict[str, Any]:
         return _update("apply_resume", execution, "create_event", turn=current_turn(), rounds=execution.rounds + 1, note="", failure=None)
 
     refused = screen(message or answer).keys
-    extra = {"notice": refusals(refused), "restricted": refused} if refused else {}
+    extra = {"notice": refusals(refused, language_of(message, answer)), "restricted": refused} if refused else {}
     return again(f"I have not acted on that: your event is still being created. {_CHOOSE}", **extra)
 
 

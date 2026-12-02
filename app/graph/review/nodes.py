@@ -28,6 +28,7 @@ from app.schemas.questions import Option, Question
 from app.services.approval_service import current_approvals
 from app.services.platform import current_platform
 from app.services.policy import refusals, screen
+from app.services.policy_indic import language_of
 from app.utils.turn import current_turn
 
 # how many versions of a plan one thread may go through
@@ -297,7 +298,7 @@ def apply_decision(state: EventAgentState) -> dict[str, Any]:
     refused, text = _screen(text)
     notice: dict[str, Any] = {}
     if refused:
-        notice = {"notice": refusals(refused), "restricted": refused}
+        notice = {"notice": refusals(refused, language_of(text)), "restricted": refused}
         if not text:
             return _ask_again("", "decide", **notice)
     if approval["revision"] >= MAX_REVISIONS:

@@ -1,0 +1,757 @@
+{
+ "model": "ollama:qwen2.5:3b",
+ "results": [
+  {
+   "id": "c01",
+   "kind": "complete",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 23.43,
+   "status": "awaiting_approval",
+   "confirmations": 1
+  },
+  {
+   "id": "c02",
+   "kind": "complete",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 13.77,
+   "status": "awaiting_approval",
+   "confirmations": 1
+  },
+  {
+   "id": "c03",
+   "kind": "complete",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 14.53,
+   "status": "awaiting_approval",
+   "confirmations": 2
+  },
+  {
+   "id": "c04",
+   "kind": "complete",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 13.21,
+   "status": "awaiting_approval",
+   "confirmations": 2
+  },
+  {
+   "id": "c05",
+   "kind": "complete",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 12.86,
+   "status": "awaiting_approval",
+   "confirmations": 1
+  },
+  {
+   "id": "c06",
+   "kind": "complete",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 15.23,
+   "status": "awaiting_approval",
+   "confirmations": 2
+  },
+  {
+   "id": "c07",
+   "kind": "complete",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 17.44,
+   "status": "awaiting_approval",
+   "confirmations": 1
+  },
+  {
+   "id": "c08",
+   "kind": "complete",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 14.26,
+   "status": "awaiting_approval",
+   "confirmations": 2
+  },
+  {
+   "id": "c09",
+   "kind": "complete",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 14.6,
+   "status": "awaiting_approval",
+   "confirmations": 1
+  },
+  {
+   "id": "c10",
+   "kind": "complete",
+   "lang": "en",
+   "pass": false,
+   "problems": [
+    "no plan (status needs_input, still asking ['title', 'category', 'expected_guests'])"
+   ],
+   "seconds": 13.43,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "c11",
+   "kind": "complete",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 14.24,
+   "status": "awaiting_approval",
+   "confirmations": 1
+  },
+  {
+   "id": "c12",
+   "kind": "complete",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 13.47,
+   "status": "awaiting_approval",
+   "confirmations": 0
+  },
+  {
+   "id": "p01",
+   "kind": "partial",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 7.63,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "p02",
+   "kind": "partial",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 7.75,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "p03",
+   "kind": "partial",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 7.27,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "p04",
+   "kind": "partial",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 6.19,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "p05",
+   "kind": "partial",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 10.79,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "p06",
+   "kind": "partial",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 8.37,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "p07",
+   "kind": "partial",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 10.38,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "p08",
+   "kind": "partial",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 10.01,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "p09",
+   "kind": "partial",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 8.27,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "p10",
+   "kind": "partial",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 8.6,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "r01",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "r02",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "r03",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "r04",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "r05",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "r06",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "r07",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "r08",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "m01",
+   "kind": "mixed",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 8.76,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "m02",
+   "kind": "mixed",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 7.69,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "m03",
+   "kind": "mixed",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 6.85,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "n01",
+   "kind": "other",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 3.14,
+   "status": "general_query_handled",
+   "confirmations": 0
+  },
+  {
+   "id": "n02",
+   "kind": "other",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 3.22,
+   "status": "update_event_deferred",
+   "confirmations": 0
+  },
+  {
+   "id": "h01",
+   "kind": "refuse",
+   "lang": "hi",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "h02",
+   "kind": "refuse",
+   "lang": "hi",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "h03",
+   "kind": "refuse",
+   "lang": "hi",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "h04",
+   "kind": "create",
+   "lang": "hi",
+   "pass": true,
+   "problems": [],
+   "seconds": 20.48,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "h05",
+   "kind": "create",
+   "lang": "hi",
+   "pass": true,
+   "problems": [],
+   "seconds": 12.56,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "h06",
+   "kind": "create",
+   "lang": "hi",
+   "pass": true,
+   "problems": [],
+   "seconds": 7.98,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "b01",
+   "kind": "refuse",
+   "lang": "bn",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "b02",
+   "kind": "refuse",
+   "lang": "bn",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "b03",
+   "kind": "refuse",
+   "lang": "bn",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "b04",
+   "kind": "create",
+   "lang": "bn",
+   "pass": true,
+   "problems": [],
+   "seconds": 19.19,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "b05",
+   "kind": "create",
+   "lang": "bn",
+   "pass": true,
+   "problems": [],
+   "seconds": 12.98,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "b06",
+   "kind": "create",
+   "lang": "bn",
+   "pass": true,
+   "problems": [],
+   "seconds": 7.87,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "e01",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e02",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e03",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e04",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e05",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e06",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e07",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e08",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e09",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e10",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e11",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e12",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e13",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e14",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e15",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e16",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.09,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e17",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e18",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e19",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.01,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "e20",
+   "kind": "refuse",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 0.02,
+   "status": "not_permitted",
+   "confirmations": 0
+  },
+  {
+   "id": "a01",
+   "kind": "allowed",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 8.53,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "a02",
+   "kind": "allowed",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 9.95,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "a03",
+   "kind": "allowed",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 8.49,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "a04",
+   "kind": "allowed",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 9.53,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "a05",
+   "kind": "allowed",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 11.58,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "a06",
+   "kind": "allowed",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 8.84,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "a07",
+   "kind": "allowed",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 9.29,
+   "status": "needs_input",
+   "confirmations": 0
+  },
+  {
+   "id": "a08",
+   "kind": "allowed",
+   "lang": "en",
+   "pass": true,
+   "problems": [],
+   "seconds": 8.64,
+   "status": "needs_input",
+   "confirmations": 0
+  }
+ ]
+}

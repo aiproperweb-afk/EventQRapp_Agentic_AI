@@ -55,6 +55,7 @@ from app.schemas.requirements import (
 from app.services.llm import get_chat_model
 from app.services.platform import current_platform
 from app.services.policy import refusals, screen
+from app.services.policy_indic import language_of
 
 # a conversation ends when this many rounds in a row add nothing, or after this many rounds in all
 MAX_STALLED_ROUNDS = 4
@@ -216,7 +217,7 @@ def check_policy(state: EventAgentState) -> dict[str, Any]:
     else:
         # at the start, what is left has to be a request to create an event
         only = _classify_intent_heuristic(text) != IntentCategory.CREATE_EVENT
-    update.update(notice=refusals(keys), restricted=keys, restricted_only=only, answers=answers)
+    update.update(notice=refusals(keys, language_of(text, *answers.values(), state.get('user_request') or '')), restricted=keys, restricted_only=only, answers=answers)
     if only and not answering:
         update.pop("user_request", None)
     return update

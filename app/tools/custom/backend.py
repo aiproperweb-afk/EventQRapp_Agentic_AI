@@ -3,7 +3,9 @@
 The user's token is held in memory for the length of a request. It is never logged, stored, put in graph state or shown in errors.
 """
 
+import logging
 import re
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -11,8 +13,10 @@ import httpx
 from pydantic import SecretStr
 
 from app.core.config import get_settings
+from app.core.logging import log_event, path_shape
 from app.utils.retry import call_with_retries
 
+log = logging.getLogger("app.tools")
 _TRANSIENT_STATUSES = frozenset({500, 502, 503, 504})
 _CODES = {401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND", 429: "RATE_LIMITED"}
 
@@ -113,6 +117,17 @@ class BackendClient:
         return call_with_retries(action, is_transient=lambda exc: isinstance(exc, BackendError) and again(exc), **extra)
 
     def _send(self, method: str, path: str, *, headers: dict[str, str] | None = None, **request: Any) -> Any:
+        """One request, logged with how long it took and how it ended (never the token, the body or the answer)."""
+        started = time.perf_counter()
+        try:
+            data = self._sent(method, path, headers=headers, **request)
+        except BackendError as exc:
+            log_event(log, "backend_call", level=logging.WARNING, method=method, path=path_shape(path), duration_ms=round((time.perf_counter() - started) * 1000), outcome=exc.code, status=exc.status or 0)
+            raise
+        log_event(log, "backend_call", method=method, path=path_shape(path), duration_ms=round((time.perf_counter() - started) * 1000), outcome="ok")
+        return data
+
+    def _sent(self, method: str, path: str, *, headers: dict[str, str] | None = None, **request: Any) -> Any:
         writing = method != "GET"
         sent = {"Authorization": f"Bearer {self._token.get_secret_value()}", "Accept": "application/json", **(headers or {})}
         try:

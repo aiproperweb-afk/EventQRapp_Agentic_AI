@@ -1,6 +1,8 @@
 """Application service for persistent, serialized graph invocations."""
 
+import logging
 import re
+import time
 from typing import Any
 from uuid import uuid4
 
@@ -8,6 +10,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 from pymongo.errors import ConnectionFailure
 
+from app.core.logging import NodeLogger, log_context, log_event
 from app.graph.graph import get_agent_graph
 from app.graph.state import EventAgentState
 from app.persistence.message_repository import MessageRepository
@@ -28,6 +31,7 @@ _DECISION = re.compile(r"^(?:approve|edit|reject|keep):(?P<approval>[0-9a-f-]{36
 # option values the agent itself made (a decision on a plan version, a platform id): ids hold digits that can look like a personal
 # number, so a value that is exactly one of these is left as it is
 _OWN_VALUE = re.compile(r"(?:(?:approve|edit|reject|keep|retry|stop):[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{24})")
+log = logging.getLogger("app.agent")
 _UNAVAILABLE = "The agent database cannot be reached. Check AGENT_MONGO_URI and that MongoDB is running."
 
 
@@ -185,6 +189,11 @@ class AgentService:
 
         run_id = str(uuid4())
         self.run_repository.acquire_thread_lock(thread_id, run_id)
+        started = time.perf_counter()
+        with log_context(thread_id=thread_id, run_id=run_id):
+            return self._locked_run(thread_id, user_id, invocation_state, config, safety, answers, run_id, started)
+
+    def _locked_run(self, thread_id: str, user_id: str, invocation_state: dict[str, Any], config: RunnableConfig | None, safety: str, answers: dict[str, str], run_id: str, started: float) -> EventAgentState:
         run_created = False
         try:
             self.run_repository.create(thread_id, run_id)
@@ -194,6 +203,7 @@ class AgentService:
             configurable = dict(invocation_config.get("configurable", {}))
             configurable["thread_id"] = thread_id
             invocation_config["configurable"] = configurable
+            invocation_config["callbacks"] = [*(invocation_config.get("callbacks") or []), NodeLogger()]
             graph = self.graph if self.graph is not None else get_agent_graph()
             snapshot = graph.get_state(invocation_config)
             pending = [i for task in snapshot.tasks for i in task.interrupts]
@@ -242,13 +252,16 @@ class AgentService:
             if result.get("event_id"):
                 self.thread_service.repository.set_event(thread_id, result["event_id"])
             self.thread_service.repository.touch(thread_id)
+            log_event(log, "turn", duration_ms=round((time.perf_counter() - started) * 1000), outcome=result.get("status") or "in_progress", steps=len(result.get("node_trace") or []) - earlier, resumed=waiting)
             return result
         except AnswerError:
+            log_event(log, "turn", level=logging.INFO, duration_ms=round((time.perf_counter() - started) * 1000), outcome="answers_refused")
             # nothing was run: the caller sent answers that do not fit
             if run_created:
                 self.run_repository.update(run_id, "failed", error="answers did not fit the questions")
             raise
         except Exception as exc:
+            log_event(log, "turn", level=logging.ERROR, duration_ms=round((time.perf_counter() - started) * 1000), outcome="failed", error=type(exc).__name__)
             if run_created:
                 self.run_repository.update(run_id, "failed", error=f"{type(exc).__name__}: {str(exc)[:500]}")
             raise

@@ -19,6 +19,17 @@ def offline_model(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
 
 @pytest.fixture(autouse=True)
+def fresh_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test starts with nobody having used the assistant, and with limits no ordinary test reaches."""
+    from app.api import limits
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "messages_per_minute", 10_000)
+    monkeypatch.setattr(get_settings(), "new_conversations_per_hour", 10_000)
+    limits.reset()
+
+
+@pytest.fixture(autouse=True)
 def no_real_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test may reach a real LGPSM server: a client made without a fake transport talks to an address that does not exist."""
     from app.core.config import get_settings

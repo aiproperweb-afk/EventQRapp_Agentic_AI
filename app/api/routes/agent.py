@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 
+from app.api import limits
 from app.api.deps import SignedIn, backend_failure, get_agent_service, signed_in
 from app.persistence.run_repository import ThreadRunConflictError
 from app.schemas.agent import AgentMessageRequest, AgentReply, AgentThreadView
@@ -28,6 +29,7 @@ ThreadId = Annotated[str, Path(min_length=8, max_length=64, pattern=r"^[A-Za-z0-
 def turn(service: AgentService, who: SignedIn, thread_id: str, request: AgentMessageRequest) -> AgentReply:
     if request.organizer_id and who.user.role != "ADMIN" and request.organizer_id != who.user.user_id:
         raise HTTPException(403, "You can only create your own events.")
+    limits.check_message(who.user.user_id)
     platform = BackendPlatform(who.client, who.user, request.organizer_id if who.user.role == "ADMIN" else None)
     try:
         state = service.invoke(
@@ -53,6 +55,7 @@ def start_thread(request: AgentMessageRequest, who: Who, service: Agent) -> Agen
     """Start a conversation with its first message."""
     if not request.message or request.answers:
         raise HTTPException(422, "Start a conversation with a message.")
+    limits.check_new_conversation(who.user.user_id)
     return turn(service, who, str(uuid4()), request)
 
 

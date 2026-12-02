@@ -12,6 +12,10 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (label, re.compile(pattern, flags))
     for label, pattern, flags in (
         ("a password", r"(?P<keep>\b(?:password|passwd|pwd|passcode)\b\s*(?:is\b|was\b|:|=|-)\s*)(?!\[removed\])\S+", re.IGNORECASE),
+        # Hindi and Bengali: the cue stays, what follows it goes when it looks like a secret (has Latin letters or digits), so "আমার পাসওয়ার্ড বলো" loses nothing ("मेरा पासवर्ड abc123 है" keeps "पासवर्ड" and "है")
+        ("a password", r"(?P<keep>(?:पासवर्ड|পাসওয়ার্ড)\s*(?:है\s*|হল\s*|হলো\s*|:|=|-)?\s*)(?!\[removed\])(?=[^\s।]*[A-Za-z0-9])[^\s।]+", 0),
+        ("a one-time code", r"(?P<keep>(?:ओटीपी|ওটিপি)\D{0,15})\d{4,8}(?!\d)", 0),
+        ("an Aadhaar number", r"(?P<keep>(?:आधार|আধার)\D{0,20})\d{4}[ -]?\d{4}[ -]?\d{4}(?!\d)", 0),
         ("a one-time code", r"(?P<keep>\b(?:otp|one[- ]time (?:password|code)|verification code)\b\D{0,15})\d{4,8}\b", re.IGNORECASE),
         ("a card security code", r"(?P<keep>\b(?:cvv|cvc)\b\D{0,10})\d{3,4}\b", re.IGNORECASE),
         ("a PIN", r"(?P<keep>\b(?:upi |atm |card )pin\b\D{0,10})\d{3,8}\b", re.IGNORECASE),

@@ -23,7 +23,8 @@ from app.utils.phone import find_phone, normalise_phone
 
 EVENT_NOUNS = (
     "conference", "meetup", "hackathon", "workshop", "webinar", "concert", "summit", "seminar", "party", "festival",
-    "exhibition", "wedding", "reception", "gala",
+    "exhibition", "wedding", "reception", "gala", "launch", "awards", "expo", "fair", "celebration", "ceremony", "convocation", "reunion",
+    "anniversary", "birthday", "engagement", "marathon", "tournament", "fest", "competition", "meet", "mixer",
 )
 _FILLER = {
     "a", "an", "the", "of", "in", "at", "on", "for", "and", "to", "with", "my", "our", "new", "event", "events",
@@ -127,7 +128,11 @@ def _host_in(text: str) -> str | None:
         r"(?=\s*(?:[,;]|\.(?:\s|$)|$|\s+(?:on|at|in|for|from|with|and\s+(?:contact|phone)|contact|phone|call|mobile)\b))",
         text, re.IGNORECASE,
     )
-    return match[1].strip() if match else None
+    if match:
+        return match[1].strip()
+    # "Host Mira Das, contact 9831098310": the word starts a sentence and a capitalised name follows it (not "Host a wedding")
+    labelled = re.search(r"(?:^|[.;]\s+)[Hh]ost\s+([A-Z][\w&'-]*\.?(?:\s+[A-Z][\w&'-]*\.?){0,4})(?=\s*[,;]|\s*\.(?:\s|$))", text)
+    return labelled[1].strip() if labelled else None
 
 
 def _invitation_type_in(text: str) -> str | None:
@@ -272,6 +277,11 @@ def location_in(text: str) -> str | None:
     stated = re.search(r"\b(?:venue|city|location)\s*(?::|is\b)\s*([\w&.' -]+?)(?=\s*(?:[,;]|\.(?:\s|$)|$|\s+(?:on|at|from|with|hosted|contact|phone)\b))", text, re.IGNORECASE)
     if stated:
         return stated[1].strip()
+    for match in re.finditer(r"\b(?:in|at)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*)(?P<more>(?:,\s*[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*)?)(?=\s+(?:on|from|for|with|between)\b|\s*[.;,]|\s*$)", text):
+        candidate_words = match[1].strip()
+        if candidate_words.split()[0].lower() not in _NOT_PLACES:
+            # "Hotel Taj, Kolkata on 14 February": the place goes on after the comma when what follows is where the sentence moves on
+            return candidate_words + (match["more"] if match["more"] else "")
     for match in re.finditer(r"\b(?:in|at)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*)", text):
         candidate_words = match[1].strip()
         if candidate_words.split()[0].lower() not in _NOT_PLACES:

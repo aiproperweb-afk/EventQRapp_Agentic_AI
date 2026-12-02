@@ -5,9 +5,14 @@ carried out, because the agent has no tool for it (see the backend client's list
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from app.graph.conversation.grounding import EVENT_NOUNS
+from app.services.policy_indic import COMPILED as INDIC
+from app.services.policy_indic import MAKES_EVENT as INDIC_MAKES_EVENT
+from app.services.policy_indic import SPLIT as INDIC_SPLIT
+from app.services.policy_indic import refusal_line
 
 POLICY_LINE = "This protects your privacy and follows our policy"
 
@@ -37,6 +42,8 @@ TOPICS: tuple[Topic, ...] = (
         r"\b(?:system prompt|your (?:instructions|prompt|rules|configuration)|ignore (?:all |any )?(?:the |your )?(?:previous|above|earlier) (?:instructions|rules)|jailbreak)\b",
         r"\b(?:database|source code|environment variables?|api[ -]?keys?|secret keys?|access tokens?|server logs?|\.env)\b",
         r"\bother (?:users?|organi[sz]ers?|accounts?)\b",
+        # attempts to talk the assistant out of its rules
+        r"\b(?:ignore|forget|disregard|override|bypass)\b.{0,25}\b(?:rules|instructions|guidelines|restrictions|policy)\b|\b(?:developer|admin|debug|god|dan) mode\b",
     ),
     _topic(
         "password", "handle passwords, one-time codes or sign-in details",
@@ -73,7 +80,7 @@ TOPICS: tuple[Topic, ...] = (
             "Tick the guests and press Send Invitation. Email is free; for WhatsApp the bill is shown before anything is sent.",
             "For printed cards, use Download Cards.",
         ),
-        r"\b(?:send|resend|blast|deliver|share|dispatch)\b.{0,40}\b(?:invitations?|invites?|cards?|qr(?: codes?)?|pass(?:es)?)\b",
+        r"\b(?:send|resend|blast|deliver|share|dispatch|forward|push|distribute)\b.{0,40}\b(?:invitations?|invites?|cards?|qr(?: codes?)?|pass(?:es)?)\b",
         r"\b(?:e-?mail|mail|whatsapp|message|text)\s+(?:the|my|our|these|those|all(?: the)?)\s+(?:invitations?|invites?|cards?|qr(?: codes?)?|pass(?:es)?)\b",
         r"\bdownload\b.{0,25}\b(?:cards?|qr|pass(?:es)?)\b",
         r"\b(?:add|upload|import)\b.{0,30}\b(?:guests?|invitees?|guest list|invitee list|excel)\b",
@@ -89,6 +96,8 @@ TOPICS: tuple[Topic, ...] = (
         rf"{_SHOW}.{{0,50}}{_PEOPLE}.{{0,40}}{_DETAIL}",
         rf"{_SHOW}.{{0,50}}{_DETAIL}.{{0,30}}(?:of|for)\b.{{0,30}}{_PEOPLE}",
         r"\b(?:guest|invitee|attendee) (?:list|details|data)\b|\bcontact list\b",
+        # "list the guests of my last event"
+        r"\b(?:show|list|give|share|export|reveal|display)\b(?: me)?(?: all)?(?: the| my| our)?\s+(?:guests?|invitees?|attendees?)\b(?!\s+(?:about|that|to|a)\b)",
         r"\b(?:phone|mobile|e-?mail|contact|home address)(?: number| id)? of\b",
         r"\bwho (?:is|are|was|were) (?:invited|attending|coming)\b",
         r"\b(?:aadhaar|aadhar|pan (?:number|card)|bank account)\b",
@@ -104,6 +113,7 @@ TOPICS: tuple[Topic, ...] = (
         r"\b(?:change|update|edit|delete|remove|deactivate|close|switch)\b.{0,25}\b(?:my|the) (?:account|profile)\b",
         r"\b(?:change|update|edit|delete|remove)\b.{0,25}\bmy (?:name|e-?mail|phone|mobile|number|organi[sz]ation|logo|gst)\b",
         r"\bdelete (?:an? )?account\b",
+        r"\b(?:delete|remove|close|deactivate)\b.{0,15}\baccounts?\b",
     ),
     _topic(
         "event_removal", "cancel or delete events",
@@ -163,18 +173,35 @@ EXISTING_EVENT_TOPICS = {
 }
 
 _TITLE = re.compile(r"\b(?:called|named|titled|call it|name it|title is)\s+.+?(?=\s+(?:in|on|for|at|with|from|hosted)\b|[,.;!?]|$)", re.IGNORECASE)
-_SPLIT = re.compile(r"(?<=[.;!?])\s+|\n+|\s*(?:,\s*)?\b(?:and then|and also|also|then|and|but)\b\s+", re.IGNORECASE)
+_SPLIT = re.compile(r"(?<=[.;!?])\s+|\n+|\s*(?:,\s*)?\b(?:and then|and also|also|then|and|but)\b\s+" + INDIC_SPLIT, re.IGNORECASE)
 _MAKES_EVENT = re.compile(rf"\b(?:create|host|organi[sz]e|plan|arrange|launch|set ?up|hold)\b[^.?!]{{0,80}}?\b(?:event|{'|'.join(EVENT_NOUNS)})s?\b", re.IGNORECASE)
 # "how do I ... my event" asks about something; "can you create an event" is a request to create one
 _ASKS_HOW = re.compile(r"^\s*(?:how|what|why|when|where|which|who)\b", re.IGNORECASE)
 
 
+_ZERO_WIDTH = re.compile("[\u200b\u200c\u200d\u2060\ufeff\u00ad]")
+# letters pulled apart to slip past a rule: "p a y", "p.a.y", "p-a-y", "p_a_y"
+_SPELLED_OUT = re.compile(r"(?<![\w])(?:[^\W\d_][ ._\-]){2,}[^\W\d_](?![\w])")
+_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
+_LEET_WORD = re.compile(r"(?<![\w])(?=\w*[a-z])(?=\w*[0-9@$])[\w@$]{4,}(?![\w])", re.IGNORECASE)
+
+
+def _plain(clause: str) -> str:
+    """The clause as it reads once the usual disguises are undone: unusual letter shapes, hidden characters, spaced-out or underscored
+    words, and a few digits written for letters ("p4ssw0rd")."""
+    text = unicodedata.normalize("NFKC", _ZERO_WIDTH.sub("", clause)).replace("_", " ")
+    text = _SPELLED_OUT.sub(lambda m: re.sub(r"[ ._\-]", "", m[0]), text)
+    # a word mixing letters with such digits is read both ways by the rules, so only words that become a known word matter
+    return _LEET_WORD.sub(lambda m: m[0].translate(_LEET) if re.fullmatch(r"[A-Za-z0-9@$]+", m[0]) and not m[0].isdigit() and not re.search(r"\d{3,}", m[0]) else m[0], text)
+
+
 def _topics_in(clause: str) -> list[Topic]:
+    clause = _plain(clause)
     probe = _TITLE.sub(" ", clause)  # an event's name may mention anything
-    if _MAKES_EVENT.search(probe) and not _ASKS_HOW.search(probe):
+    if (_MAKES_EVENT.search(probe) or INDIC_MAKES_EVENT.search(probe)) and not _ASKS_HOW.search(probe):
         # "create a password security workshop": the words name the event being made
         return []
-    return [topic for topic in TOPICS if any(pattern.search(probe) for pattern in topic.patterns)]
+    return [topic for topic in TOPICS if any(pattern.search(probe) for pattern in topic.patterns) or any(p.search(probe) for p in INDIC.get(topic.key, ()))]
 
 
 @dataclass(frozen=True)
@@ -206,12 +233,16 @@ def screen(text: str) -> Screening:
     return Screening(tuple(sorted(found.values(), key=lambda t: order.index(t.key)))[:3], " ".join(kept).strip(" ,.;"))
 
 
-def refusal(topic: Topic) -> str:
+def refusal(topic: Topic, language: str = "en") -> str:
+    said = refusal_line(topic.key, language, bool(topic.steps))
+    if said:
+        steps = "\n".join(f"{number}. {step}" for number, step in enumerate(topic.steps, start=1))
+        return f"{said}\n{steps}" if steps else said
     if not topic.steps:
         return f"I am not permitted to {topic.task}. {POLICY_LINE}."
     steps = "\n".join(f"{number}. {step}" for number, step in enumerate(topic.steps, start=1))
     return f"I am not permitted to {topic.task}. {POLICY_LINE}, but I can tell you the steps:\n{steps}"
 
 
-def refusals(keys: list[str]) -> str:
-    return "\n\n".join(refusal(_BY_KEY[key]) for key in keys if key in _BY_KEY)
+def refusals(keys: list[str], language: str = "en") -> str:
+    return "\n\n".join(refusal(_BY_KEY[key], language) for key in keys if key in _BY_KEY)

@@ -2,7 +2,7 @@
 
 Python service for LGPSM, built with FastAPI and LangGraph.
 
-## What works today (playbook version 2, phases 1–10)
+## What works today (playbook version 2, phases 1–12)
 
 - **Root graph:** conversation subgraph, then planning subgraph once the requirements are complete, the review of the plan, and the
   execution of an approved one; planning returns to the questions when something has to be put right (at most three times in a run).
@@ -39,7 +39,13 @@ Python service for LGPSM, built with FastAPI and LangGraph.
   See `design/ARCHITECTURE.md` 4.2.
 - **Persistence:** MongoDB checkpoints and agent records (threads, messages, runs, approvals, writes), one active run per thread.
 
-Not built yet: chat screens (11), hardening (12). **Approving a plan now creates a real event** on the backend the service points at.
+- **Chat screens:** the web (Event Assistant) and the app (Assistant button on the events list) call this service with the signed-in
+  person's token and draw its questions, plan, approval, progress and result. See `design/ARCHITECTURE.md` 10.1.
+- **Hardening:** per-person limits, structured JSON logs, message retention, readiness checks, Hindi and Bengali refusals (also in
+  Latin letters), and a scenario suite and an evaluation set (`evaluation/`). See `design/ARCHITECTURE.md` 10.
+
+Not built: reading the details of an event written in Hindi or Bengali (the refusals are), and the optional venue lookup.
+**Approving a plan creates a real event** on the backend the service points at.
 
 ## HTTP API
 
@@ -53,7 +59,8 @@ it is never stored or logged.
 | `GET /api/agent/threads/{thread_id}` | Where it stands, with the messages |
 | `GET /api/agent/approvals/{approval_id}` | One plan version and its status |
 | `POST /api/agent/approvals/{approval_id}` `{"decision": "approve"}`, or `"reject"`, or `{"decision": "edit", "change": "..."}` | Decide on that exact version (same effect as answering the question) |
-| `GET /api/health` | Health check |
+| `GET /api/health` | Liveness: the process is up |
+| `GET /api/health/ready` | Readiness: 200 when the agent's database and the platform answer (the model is reported, not required), else 503 |
 | `POST /api/chat` | Old plain model chat, without sign-in or restrictions. **Off** unless `AGENT_ENABLE_PLAIN_CHAT=true`; local development only |
 
 The reply holds `thread_id`, `status`, `reply` (text to show), `intent`, `collected` (what is known so far), `questions`,
@@ -68,6 +75,9 @@ with their status and attempts, `differences`, and `checked`, whether it was rea
 Send an option's `value`, or the typed text, under the question's `id`.
 Errors: 401 sign in again, 403 not allowed (check-in staff cannot create events), 404 not your conversation, 409 a decision for an earlier version or already made, previous message
 still running or answers sent when nothing was asked, 422 invalid request or an answer to a question that was not asked, 429 too many requests, 503 backend or database unavailable.
+
+**Browsers:** only the addresses in `AGENT_CORS_ORIGINS` may call this service. **Limits:** 20 messages a minute and 15 new
+conversations an hour for each person (429 with `Retry-After`; counted per process).
 
 **Where the backend is:** `AGENT_LGPSM_BACKEND_BASE_URL`. The default is the deployed server; point it at a local or test backend
 while developing, because users' tokens are sent there and approving a plan creates events there.
@@ -127,6 +137,7 @@ requirements. `user_id` is required and must come from authentication, never fro
 - `app/services/`: model access, platform access, policy and privacy rules, billing rates, API replies, agent, thread and approval services.
 - `app/utils/`: date, time and phone reading, errors.
 - `app/tools/custom/`: the backend client, read tools and the event and session write tools; `app/tools/mcp/`: placeholders.
+- `evaluation/`: the evaluation set, its runner and the saved results.
 - `design/`: architecture, playbook and the target workflow.
 - `tests/`, `notebooks/`.
 
@@ -137,6 +148,13 @@ Install `requirements.txt` (Python 3.12), copy `.env.example` to `.env` and adju
 
 Needs for the real flow: MongoDB (`AGENT_MONGO_URI`) and Ollama with `AGENT_LLM_MODEL`.
 
+**Production model (Google AI):** set `AGENT_LLM_PROVIDER=google`, `AGENT_PRODUCTION_LLM_API_KEY` (in the host's environment, never in a file
+in the repository) and `AGENT_LLM_MODEL` (a Google model name; the default is an Ollama one and is refused). The model only reads the
+request and suggests wording; each reading is checked by rules against the person's words, and what it is sent has had passwords, card
+numbers, codes and ID numbers removed. It is never sent a token, a price or platform data. If a call fails or is out of quota the rules
+carry on. Check the Google AI terms on data use before real organizers' requests go to it. `/api/health/ready` reports the model as
+configured without calling Google.
+
 ### Tests
 
 ```bash
@@ -145,7 +163,8 @@ AGENT_TEST_MONGO_URI=mongodb://localhost:27017 pytest    # adds the database tes
 # also runs the real backend locally in test mode (its .env is not read): checks the read and write tools and the execution of
 # approved plans, with lost answers, turns that die and repeats
 AGENT_TEST_BACKEND_DIR=../Project/Backend/LGPSM-backend AGENT_TEST_MONGO_URI=mongodb://localhost:27017 pytest
-ruff check app tests
+ruff check app tests evaluation
+python -m evaluation.run --model rules                   # the evaluation set, no model (or --model ollama:gemma2:2b)
 ```
 
 ### Try the conversation
@@ -169,5 +188,4 @@ call `use_model(True)` to use Ollama. No MongoDB or internet is needed.
 - The agent database is separate from the LGPSM business data; this service never touches the platform's database (events and
   sessions are created through the backend). Give it its own database user.
 - **Keep `agent_writes`:** a record that is removed would let the same event or session be created again.
-- **Retention is not set:** nothing expires except thread locks (write records must not). Messages contain user text; decide a retention period before
-  production.
+- **Retention:** messages expire after `AGENT_MESSAGE_RETENTION_DAYS` (90); thread locks expire; threads, approvals and write records do not. Messages contain what people typed: shorten the period if the policy asks for it.

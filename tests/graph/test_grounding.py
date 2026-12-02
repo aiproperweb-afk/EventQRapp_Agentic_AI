@@ -184,3 +184,30 @@ def test_the_organizer_account_is_not_taken_as_the_host() -> None:
 
     assert (kept.host_name, kept.title) == ("JS Pune", None)
     assert ground(EventRequirements(host_name="Asha"), "A meetup for organizer Asha").host_name is None
+
+
+@pytest.mark.parametrize(("text", "host"), [
+    ("Plan a Birthday Party named Mira's 10th Birthday on 20 May 2031. Host Mira Das, contact 9831098310.", "Mira Das"),
+    ("Create a meetup in Pune; Host Rahul Mehta, phone 9830012345", "Rahul Mehta"),
+    ("Hosted by Soil Trust, contact 9876543210", "Soil Trust"),
+    ("Host a wedding in Pune on 5 May", None),
+    ("Host Conference called Soil Summit in Pune", None),
+])
+def test_a_host_written_as_a_label_is_read(text: str, host: str | None) -> None:
+    from app.graph.conversation.grounding import _host_in
+
+    assert _host_in(text) == host
+
+
+@pytest.mark.parametrize(("text", "place"), [
+    ("Create a wedding at Hotel Taj, Kolkata on 14 February 2031", "Hotel Taj, Kolkata"),
+    ("an Exhibition called Handloom Expo at Science City, Kolkata on 2031-01-17", "Science City, Kolkata"),
+    ("Create a meetup in Pune, Hosted by Soil Trust, contact 9876543210", "Pune"),
+    ("Create a meetup in Pune, Digital invitations, no RSVP", "Pune"),
+    ("a meetup at Salt Lake Stadium on 20 May", "Salt Lake Stadium"),
+    ("a conference in Goa, from 10am to 5pm", "Goa"),
+])
+def test_a_place_with_a_town_after_a_comma_is_kept_whole(text: str, place: str) -> None:
+    from app.graph.conversation.grounding import location_in
+
+    assert location_in(text) == place

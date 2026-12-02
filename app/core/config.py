@@ -22,14 +22,14 @@ class Settings(BaseSettings):
     app_version: str = "0.1.0"
 
     # LLM provider configuration
-    llm_provider: Literal["ollama"] = "ollama"
+    llm_provider: Literal["ollama", "google"] = "ollama"
     llm_model: str = "gemma2:2b"
     llm_base_url: AnyHttpUrl = "http://localhost:11434"
     llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     llm_timeout_seconds: float = Field(default=120.0, gt=0, le=600)
 
-    # Reserved for a future production provider integration.
-    # Do not put real API keys in source control.
+    # The key of the production provider (Google AI, provider "google"). Never put a real key in source control: set it in the host's
+    # environment. With provider "google" the model name has to be given too (AGENT_LLM_MODEL), because the default is an Ollama model.
     production_llm_api_key: SecretStr | None = None
 
     # Existing LGPSM Node.js backend
@@ -41,6 +41,18 @@ class Settings(BaseSettings):
         gt=0,
         le=60,
     )
+
+    # Web and app addresses allowed to call this service from a browser (comma separated). Nothing else may.
+    cors_origins: str = "http://localhost:3000"
+
+    # Logs, and how long what people wrote is kept. Threads, approvals and the records of what was created are kept: they are the
+    # proof of what was approved and made. Only the messages (what was typed and said) expire.
+    log_level: str = "INFO"
+    message_retention_days: int = Field(default=90, ge=1, le=3650)
+
+    # How often one person may use the assistant (counted in this process; a second process counts separately)
+    messages_per_minute: int = Field(default=20, ge=1, le=600)
+    new_conversations_per_hour: int = Field(default=15, ge=1, le=600)
 
     # The old plain model chat (POST /api/chat) answers anything and has no sign-in, so it is off. Local development only.
     enable_plain_chat: bool = False
