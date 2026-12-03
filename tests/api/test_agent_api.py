@@ -320,3 +320,18 @@ def test_answers_need_a_waiting_conversation(api: Harness) -> None:
 ])
 def test_a_conversation_starts_with_a_valid_message(api: Harness, body: dict) -> None:
     assert api.client.post("/api/agent/threads", json=body, headers={"Authorization": "Bearer organizer-token"}).status_code == 422
+
+
+# ---------------------------------------------------------------- saved conversations
+def test_each_person_sees_only_their_own_conversations_newest_first(api: Harness) -> None:
+    first = api.send(COMPLETE).json()["thread_id"]
+    second = api.send("I want to create a wedding reception").json()["thread_id"]
+    api.send("I want to create a party", "other-token")
+
+    mine = api.client.get("/api/agent/threads", headers={"Authorization": "Bearer organizer-token"})
+
+    assert mine.status_code == 200
+    assert [t["thread_id"] for t in mine.json()] == [second, first]
+    assert mine.json()[0]["title"] == "I want to create a wedding reception"
+    assert len(mine.json()[1]["title"]) <= 80
+    assert api.client.get("/api/agent/threads").status_code == 401

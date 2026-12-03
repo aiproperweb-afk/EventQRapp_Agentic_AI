@@ -50,6 +50,10 @@ class ThreadRepository:
             thread.pop("_id", None)
         return thread
 
+    def list_for_user(self, user_id: str) -> list[dict[str, Any]]:
+        """This user's threads, the most recently used first."""
+        return list(self.collection.find({"user_id": user_id}).sort("updated_at", -1))
+
     def get_or_create(
         self,
         thread_id: str,

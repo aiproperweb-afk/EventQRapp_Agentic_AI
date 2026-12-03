@@ -56,6 +56,7 @@ it is never stored or logged.
 |---|---|
 | `POST /api/agent/threads` `{"message": "...", "organizer_id": "..."}` | Start a conversation (`organizer_id` is optional, administrators only) |
 | `POST /api/agent/threads/{thread_id}/messages` `{"answers": {"start_time": "18:00"}, "message": "..."}` | Answer the questions (by id), type a message, or both; or ask something new |
+| `GET /api/agent/threads` | Your own saved conversations, newest first (while their messages are kept) |
 | `GET /api/agent/threads/{thread_id}` | Where it stands, with the messages |
 | `GET /api/agent/approvals/{approval_id}` | One plan version and its status |
 | `POST /api/agent/approvals/{approval_id}` `{"decision": "approve"}`, or `"reject"`, or `{"decision": "edit", "change": "..."}` | Decide on that exact version (same effect as answering the question) |

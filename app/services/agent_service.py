@@ -120,6 +120,29 @@ class AgentService:
             raise PersistenceUnavailableError(_UNAVAILABLE) from exc
         return result
 
+    def conversations(self, user_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        """The user's saved conversations, newest first, each named by what it began with.
+
+        A conversation whose messages have expired has nothing left to show, so it is not listed.
+        """
+        try:
+            threads = self.thread_service.list_for_user(user_id)
+            titles: dict[str, str] = {}
+            found: list[dict[str, Any]] = []
+            # looked up a page at a time, so old expired conversations do not crowd out ones that can still be read
+            for start in range(0, len(threads), limit):
+                page = threads[start : start + limit]
+                titles = self.message_repository.first_user_messages([t["thread_id"] for t in page])
+                for thread in page:
+                    title = " ".join(titles.get(thread["thread_id"], "").split())
+                    if title:
+                        found.append({"thread_id": thread["thread_id"], "title": title[:80], "updated_at": thread["updated_at"], "event_id": thread.get("event_id")})
+                if len(found) >= limit:
+                    break
+            return found[:limit]
+        except ConnectionFailure as exc:
+            raise PersistenceUnavailableError(_UNAVAILABLE) from exc
+
     def read(self, thread_id: str, user_id: str) -> dict[str, Any] | None:
         """Where a thread of this user stands, with its messages; None when they have no such thread."""
         try:

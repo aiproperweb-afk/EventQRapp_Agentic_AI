@@ -26,6 +26,10 @@ class ThreadService:
         """Retrieve a thread, optionally checking its owner."""
         return self.repository.get(thread_id, user_id)
 
+    def list_for_user(self, user_id: str) -> list[dict[str, Any]]:
+        """The user's threads, newest first."""
+        return self.repository.list_for_user(user_id)
+
     def get_or_create(
         self,
         thread_id: str,

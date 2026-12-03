@@ -1,5 +1,6 @@
 """Requests and replies of the agent API."""
 
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -58,6 +59,13 @@ class AgentReply(BaseModel):
 class HistoryMessage(BaseModel):
     role: Literal["user", "assistant", "system", "tool"]
     content: str
+
+
+class ThreadSummary(BaseModel):
+    thread_id: str
+    title: str
+    updated_at: datetime
+    event_id: str | None = None
 
 
 class AgentThreadView(AgentReply):

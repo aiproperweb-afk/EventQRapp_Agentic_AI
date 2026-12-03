@@ -12,7 +12,12 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from app.api import limits
 from app.api.deps import SignedIn, backend_failure, get_agent_service, signed_in
 from app.persistence.run_repository import ThreadRunConflictError
-from app.schemas.agent import AgentMessageRequest, AgentReply, AgentThreadView
+from app.schemas.agent import (
+    AgentMessageRequest,
+    AgentReply,
+    AgentThreadView,
+    ThreadSummary,
+)
 from app.services.agent_replies import build_reply
 from app.services.agent_service import AgentService
 from app.services.platform import BackendPlatform
@@ -48,6 +53,15 @@ def turn(service: AgentService, who: SignedIn, thread_id: str, request: AgentMes
     except PersistenceUnavailableError:
         raise HTTPException(503, "The event assistant cannot save conversations right now.") from None
     return build_reply(thread_id, state)
+
+
+@router.get("/threads", response_model=list[ThreadSummary])
+def list_threads(who: Who, service: Agent) -> list[ThreadSummary]:
+    """The signed-in person's own saved conversations, newest first."""
+    try:
+        return [ThreadSummary(**thread) for thread in service.conversations(who.user.user_id)]
+    except PersistenceUnavailableError:
+        raise HTTPException(503, "The event assistant cannot read conversations right now.") from None
 
 
 @router.post("/threads", response_model=AgentReply, status_code=201)

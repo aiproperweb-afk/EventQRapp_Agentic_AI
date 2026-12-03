@@ -35,6 +35,13 @@ class MessageRepository:
         self.collection.insert_one({"_id": message["message_id"], **message})
         return message
 
+    def first_user_messages(self, thread_ids: list[str]) -> dict[str, str]:
+        """What each of these conversations began with (only those whose messages are still kept)."""
+        first: dict[str, str] = {}
+        for message in self.collection.find({"thread_id": {"$in": thread_ids}, "role": "user"}).sort("timestamp", 1):
+            first.setdefault(message["thread_id"], message["content"])
+        return first
+
     def list_for_thread(self, thread_id: str) -> list[dict[str, Any]]:
         """Return all messages for a thread in timestamp order."""
         messages = list(
