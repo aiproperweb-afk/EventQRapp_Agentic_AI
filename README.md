@@ -153,7 +153,8 @@ in the repository) and `AGENT_LLM_MODEL` (a Google model name; the default is an
 request and suggests wording; each reading is checked by rules against the person's words, and what it is sent has had passwords, card
 numbers, codes and ID numbers removed. It is never sent a token, a price or platform data. If a call fails or is out of quota the rules
 carry on. Check the Google AI terms on data use before real organizers' requests go to it. `/api/health/ready` reports the model as
-configured without calling Google.
+configured without calling Google. Check the key and model name with `python -m app.check_model` (it makes one real call): the chat
+itself does not show a failed model.
 
 ### Tests
 
