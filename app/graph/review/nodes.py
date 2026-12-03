@@ -30,6 +30,7 @@ from app.services.approval_service import current_approvals
 from app.services.platform import current_platform
 from app.services.policy import refusals, screen
 from app.services.policy_indic import language_of
+from app.utils.stop import STOP
 from app.utils.turn import current_turn
 
 # how many versions of a plan one thread may go through
@@ -289,6 +290,11 @@ def apply_decision(state: EventAgentState) -> dict[str, Any]:
         if answer == "organizer" and not (current_platform().user and current_platform().user.role == "ADMIN"):
             return _ask_again("Your events are always your own.", "edit")
         return _edit(state, PlanPatch(reopen=[answer]), {})
+
+    # "stop" throws this plan away: nothing is created either way
+    if not answer and STOP.match(message):
+        current_approvals().decide(approval["approval_id"], "rejected", state.get("user_id") or "")
+        return _decided(state, "rejected")
 
     text = "\n".join(filter(None, (answer, message)))
     if not text or _DECIDING.match(text):

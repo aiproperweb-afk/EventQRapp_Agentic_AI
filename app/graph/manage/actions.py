@@ -552,7 +552,7 @@ def _unassign(task: Task, platform: Platform) -> Plan:
 
 # tasks the chat cannot do yet: said plainly, with the way to do them
 UNSUPPORTED = {
-    "upload_guests": "I cannot take a file in this chat yet. Open Invitees Management, choose the event and press Add Invitees to upload your list. I can add guests one at a time: say \"add a guest\".",
+    "upload_guests": "To add many guests from a file, press the paperclip in this chat on the website and attach your Excel list, or open Invitees Management, choose the event and press Add Invitees. I can also add guests one at a time: say \"add a guest\".",
     "remove_all_guests": "I remove one guest at a time. To remove many, open Invitees Management, tick the guests and remove them there.",
     "delete_staff": "I cannot delete a user's account yet. Open User Management to do it. I can remove someone from an event: say \"unassign\" and their name.",
 }

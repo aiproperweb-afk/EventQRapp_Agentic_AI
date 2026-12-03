@@ -57,6 +57,7 @@ from app.services.llm import get_chat_model
 from app.services.platform import current_platform
 from app.services.policy import refusals, screen
 from app.services.policy_indic import language_of
+from app.utils.stop import STOP, STOPPED
 
 # a conversation ends when this many rounds in a row add nothing, or after this many rounds in all
 MAX_STALLED_ROUNDS = 4
@@ -149,6 +150,7 @@ def load_thread(state: EventAgentState) -> dict[str, Any]:
         "notice": "",
         "restricted": [],
         "restricted_only": False,
+        "stop_requested": False,
         "iteration": 0 if finished else state.get("iteration") or 0,
         "corrections": 0,
         "validation": {},
@@ -191,8 +193,11 @@ def check_policy(state: EventAgentState) -> dict[str, Any]:
     text = (state.get("user_request") or "") if answering else _latest_user_text(state)
     answers = dict(state.get("answers") or {})
     pending = state.get("pending_questions") or []
-    update: dict[str, Any] = {"notice": "", "restricted": [], "restricted_only": False, "node_trace": ["check_policy"]}
+    update: dict[str, Any] = {"notice": "", "restricted": [], "restricted_only": False, "stop_requested": False, "node_trace": ["check_policy"]}
     refused: list[str] = []
+    # "stop" while an event is being made ends it: it is not read as the answer to anything
+    if (answering or state.get("status") == UNFINISHED) and not answers and STOP.match(text):
+        return {**update, "stop_requested": True}
 
     for question in pending:
         value = answers.get(question["id"])
@@ -236,6 +241,11 @@ def check_policy(state: EventAgentState) -> dict[str, Any]:
 def handle_restricted(state: EventAgentState) -> dict[str, Any]:
     """The whole request was something the assistant does not do."""
     return {"status": "not_permitted", "node_trace": ["handle_restricted"]}
+
+
+def handle_stop(state: EventAgentState) -> dict[str, Any]:
+    """The person asked to stop making this event."""
+    return {"status": "task_done", "manage": {"step": "end", "message": STOPPED}, "missing_fields": [], "pending_questions": [], "node_trace": ["handle_stop"]}
 
 
 # -------------------------------------------------------------------------

@@ -76,6 +76,8 @@ class EventAgentState(TypedDict, total=False):
     review: dict[str, Any]
     decision: dict[str, Any]
     event_id: str | None
+    # the reply asked to stop the event being made
+    stop_requested: bool
     # a task on an existing event being worked out, and the event this conversation last worked on
     manage: dict[str, Any] | None
     focus_event_id: str | None

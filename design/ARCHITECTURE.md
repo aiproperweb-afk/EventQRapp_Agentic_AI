@@ -1,6 +1,6 @@
 ---
 title: "Event Creation Agent: Architecture"
-subtitle: "Version 2.7 · 3 December 2026 · replaces version 1.0"
+subtitle: "Version 2.8 · 3 December 2026 · replaces version 1.0"
 ---
 
 # 1. What changed since version 1
@@ -328,4 +328,20 @@ Added 3 December 2026, on the product owner's decision: the assistant does the e
 
 **No model.** Tasks are recognised and their values read by rules (English only). Names, e-mail addresses and numbers of guests and staff are not sent to any model. They are kept in the person's conversation history (90 days) like anything else they type.
 
-**Not built yet:** uploading a guest file, removing many guests at once, editing a guest or a staff account, deleting a staff account, sessions of existing events, RSVP, food and card settings, and sending invitations (an open decision for the owner).
+**Not built yet:** removing many guests at once, editing a guest or a staff account, deleting a staff account, sessions of existing events, RSVP, food and card settings, and sending invitations (an open decision for the owner).
+
+## 11.1 Stop
+
+A reply that is only "stop", "never mind" or "forget it" ends what is being worked out, and is never read as a detail: during the creation questions (`handle_stop`, "Stopped. Nothing was created."), at the plan (the plan is rejected) and during a task ("Nothing was changed."). While a reply is being waited for, the chat's Stop button only ends the wait: the service may still finish what was sent, and the screen says so.
+
+## 11.2 Attached files (website)
+
+Files go from the browser straight to the platform with the person's own sign-in. They never reach this service or a model.
+
+| File | What the chat asks | What is called |
+|---|---|---|
+| Excel guest list | Which event; then shows what would be added | `POST /api/v1/events/:id/invitees/import` (`dryRun` first, then `APPEND`). Events with sessions are sent to their Guests page |
+| Card picture | "Digital only" or "Print and Digital both"; which event, or the one being created | `POST /api/v1/media/upload`, `POST /api/v1/templates/upload`, `PATCH /api/v1/events/:id` (`templateId`, `invitationType`) |
+
+A card chosen for an event still being created is put on it once the platform confirms the event. With "Print and Digital both" the platform adds each guest's QR code near the bottom of the picture on printed cards. The app has no attach button yet.
+

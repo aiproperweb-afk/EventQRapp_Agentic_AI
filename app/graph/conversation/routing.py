@@ -13,6 +13,8 @@ def route_by_entry(state: EventAgentState) -> str:
 def route_by_policy(state: EventAgentState) -> str:
     """After the policy check: refused requests end there; during questions, a refused answer is not read and the questions are repeated."""
     answering = bool(state.get("missing_fields"))
+    if state.get("stop_requested"):
+        return "handle_stop"
     if state.get("restricted_only"):
         return "completeness_check" if answering else "handle_restricted"
     return "apply_answers" if answering else "detect_intent"

@@ -14,6 +14,7 @@ from app.graph.conversation.nodes import (
     handle_manage_sessions,
     handle_max_iterations,
     handle_restricted,
+    handle_stop,
     handle_update_event,
     load_thread,
     match_platform,
@@ -41,6 +42,7 @@ def build_conversation_graph(checkpointer=None):
     graph.add_node("load_thread", load_thread)
     graph.add_node("check_policy", check_policy)
     graph.add_node("handle_restricted", handle_restricted)
+    graph.add_node("handle_stop", handle_stop)
     graph.add_node("detect_intent", detect_intent)
     graph.add_node("apply_answers", apply_answers)
     graph.add_node("extract_requirements", extract_requirements)
@@ -67,11 +69,12 @@ def build_conversation_graph(checkpointer=None):
     graph.add_edge("take_back", "match_platform")
     graph.add_edge("load_thread", "check_policy")
     graph.add_conditional_edges(
-        "check_policy", route_by_policy, ["detect_intent", "handle_restricted", "apply_answers", "completeness_check"]
+        "check_policy", route_by_policy, ["detect_intent", "handle_restricted", "handle_stop", "apply_answers", "completeness_check"]
     )
     # what is left of a reply after its answers are taken is read like any message
     graph.add_conditional_edges("apply_answers", route_after_answers, ["extract_requirements", "match_platform"])
     graph.add_edge("handle_restricted", END)
+    graph.add_edge("handle_stop", END)
 
     # Intent routing
     graph.add_conditional_edges(
