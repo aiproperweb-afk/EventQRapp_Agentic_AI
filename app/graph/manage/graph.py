@@ -65,7 +65,8 @@ def _pause(state: EventAgentState, lead: str, questions: list[dict[str, Any]]) -
         lines.append(f"{number}. {asked['text']}")
         if asked["options"]:
             lines.append("   Options: " + " | ".join(option["label"] for option in asked["options"]))
-    text = "\n\n".join(filter(None, (notice, lead, "Please answer:\n" + "\n".join(lines))))
+    intro = lead or "I'd be happy to help with that! Could you share a few quick details?"
+    text = "\n\n".join(filter(None, (notice, intro, "\n".join(lines))))
     reply = interrupt({"type": "missing_information", "questions": questions, "question": text, "missing_fields": [q["id"] for q in questions]})
     if not isinstance(reply, dict):
         return str(reply), {}, current_turn()

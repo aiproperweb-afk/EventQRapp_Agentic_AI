@@ -222,7 +222,12 @@ def summary(requirements: dict[str, Any], unusable: tuple[str, ...] | list[str] 
 
 def render(questions: list[Question], known: dict[str, str], lead: str = "") -> str:
     """The questions as text, for a screen or log that shows no buttons."""
-    parts = [lead] if lead else []
+    intro = lead or (
+        "Got it — just a few more details to finish setting up your event:"
+        if known
+        else "Happy to help you set this up! Could you share a few quick details?"
+    )
+    parts = [intro]
     if known:
         parts.append("So far I have:\n" + "\n".join(f"- {label}: {value}" for label, value in known.items()))
     lines = []
@@ -231,5 +236,5 @@ def render(questions: list[Question], known: dict[str, str], lead: str = "") -> 
         if question.options:
             choices = " | ".join(option.label for option in question.options)
             lines.append(f"   Options: {choices}" + (" | or type your own" if question.allow_custom else ""))
-    parts.append("Please answer:\n" + "\n".join(lines))
+    parts.append("\n".join(lines))
     return "\n\n".join(parts)
