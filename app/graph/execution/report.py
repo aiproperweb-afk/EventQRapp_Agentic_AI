@@ -5,6 +5,7 @@ A step the platform confirmed is only called created; the result is called check
 
 from app.schemas.execution import Execution, ExecutionStep
 from app.schemas.plan import EventPlan
+from app.services.privacy import mask_event_id
 
 _STATE = {"pending": "not started", "done": "created", "failed": "not created", "unknown": "not confirmed (it may have been created)"}
 
@@ -52,16 +53,17 @@ def render_result(plan: EventPlan, execution: Execution) -> str:
     """The end of the work: what is on the platform, as far as it could be read back."""
     event = execution.steps[0] if execution.steps else None
     event_id = event.result_id if event and event.status == "done" else None
+    masked_id = mask_event_id(event_id)
     if execution.status == "completed":
         sessions = ", ".join(s.title for s in plan.sessions)
         return (
             f"Your event '{plan.title}' is created. I read it back and it matches the plan you approved, with its "
-            f"session{'s' if len(plan.sessions) > 1 else ''}: {sessions}.\nEvent id: {event_id}\n\n{_next_steps(plan)}"
+            f"session{'s' if len(plan.sessions) > 1 else ''}: {sessions}.\nEvent id: {masked_id}\n\n{_next_steps(plan)}"
         )
     if execution.status == "completed_with_differences":
         return (
             f"Your event '{plan.title}' is on the platform, but it differs from the plan you approved:\n{_differences(execution)}\n"
-            f"Event id: {event_id}\nPlease correct it in the app before inviting anyone.\n\n{_next_steps(plan)}"
+            f"Event id: {masked_id}\nPlease correct it in the app before inviting anyone.\n\n{_next_steps(plan)}"
         )
     # stopped before everything was created and checked
     reason = execution.failure.message if execution.failure else ""
@@ -71,7 +73,7 @@ def render_result(plan: EventPlan, execution: Execution) -> str:
                 "I have stopped. The event may have been created: check your events in the app before creating it again.", reason,
             )))
         return "\n\n".join(filter(None, ("I have stopped. Nothing was created.", reason, "To start again, say what event you want to create.")))
-    opening = f"I have stopped before finishing. Your event '{plan.title}' is on the platform.\nEvent id: {event_id}"
+    opening = f"I have stopped before finishing. Your event '{plan.title}' is on the platform.\nEvent id: {masked_id}"
     if not execution.checked:
         seen = f"I could not read it back, so check it in the app. As far as I know:\n{_lines(execution.steps)}"
     elif execution.differences:

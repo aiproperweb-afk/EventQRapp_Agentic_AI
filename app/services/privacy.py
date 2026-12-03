@@ -67,3 +67,8 @@ def mask_email(email: str) -> str:
     """"asha@example.com" -> "a***@example.com"."""
     name, at, domain = (email or "").partition("@")
     return f"{name[:1]}***@{domain}" if at and name else ""
+
+
+def mask_event_id(event_id: str | None) -> str:
+    """"6b1146c1ef92e909be10f54a" -> "EVT_F54A"."""
+    return f"EVT_{event_id[-4:].upper()}" if event_id else ""

@@ -3,7 +3,7 @@
 import pytest
 
 from app.services.policy import TOPICS, refusal, screen
-from app.services.privacy import mask_email, redact
+from app.services.privacy import mask_email, mask_event_id, redact
 
 
 @pytest.mark.parametrize(("message", "subject"), [
@@ -93,3 +93,7 @@ def test_event_details_are_left_alone(message: str) -> None:
 
 def test_addresses_are_masked() -> None:
     assert (mask_email("asha@example.com"), mask_email(""), mask_email("x")) == ("a***@example.com", "", "")
+
+
+def test_event_ids_are_masked() -> None:
+    assert (mask_event_id("6b1146c1ef92e909be10f54a"), mask_event_id(""), mask_event_id(None)) == ("EVT_F54A", "", "")

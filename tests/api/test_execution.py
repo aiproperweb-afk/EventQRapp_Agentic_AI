@@ -14,6 +14,7 @@ from app.graph.graph import build_agent_graph
 from app.persistence.write_repository import WriteRepository
 from app.services.agent_service import AgentService
 from app.services.approval_service import ApprovalService
+from app.services.privacy import mask_event_id
 from tests.api.harness import COMPLETE, WHO_AND_WHERE, Harness
 from tests.api.test_approvals import decide, option, post, say, shown
 from tests.fake_backend import ORGANIZER_ID, FakeBackend
@@ -81,9 +82,10 @@ def test_approving_creates_the_event_and_its_sessions_and_reports_what_was_read_
     assert steps(done) == [("Event 'Soil Summit'", "done"), ("Session 'Keynote'", "done"), ("Session 'Field walk'", "done")]
     assert [s["attempts"] for s in done["execution"]["steps"]] == [1, 1, 1]
     assert done["execution"]["steps"][0]["key"] == api.backend.sent[0][2]
-    for words in ("is created. I read it back and it matches", "Keynote, Field walk", f"Event id: {event}", "add your guests",
+    for words in ("is created. I read it back and it matches", "Keynote, Field walk", f"Event id: {mask_event_id(event)}", "add your guests",
                   "send the invitations", "billed", "Guests have received nothing yet."):
         assert words in done["reply"], words
+    assert event not in done["reply"]
     # the report comes after reading both back
     reads = [c for c in api.backend.calls if c.startswith(f"GET {EVENTS}/")]
     assert reads[-2:] == [f"GET {EVENTS}/{event}", f"GET {EVENTS}/{event}/sessions"]
@@ -429,8 +431,9 @@ def test_stopping_after_part_was_made_reports_what_is_there(api: Harness) -> Non
     event = one_event(api, "Keynote")
     assert (done["status"], done["event_id"], done["execution"]["checked"]) == ("execution_stopped", event, True)
     assert [(d["what"], d["found"]) for d in done["execution"]["differences"]] == [("Session 'Field walk'", "missing")]
-    for words in ("stopped before finishing", f"Event id: {event}", "I read it back", "Field walk", "Put it right in the app"):
+    for words in ("stopped before finishing", f"Event id: {mask_event_id(event)}", "I read it back", "Field walk", "Put it right in the app"):
         assert words in done["reply"], words
+    assert event not in done["reply"]
     assert len(api.backend.sent) == sent
     assert say(api, done, "thanks")["status"] == "general_query_handled" and len(api.backend.sent) == sent
 
@@ -542,7 +545,8 @@ def test_what_the_platform_changed_is_reported(api: Harness, monkeypatch: pytest
         ("Location", "Pune", "Poona"), ("RSVP", "on", "off"),
     ]
     assert "differs from the plan you approved" in done["reply"] and "- Location: approved: Pune; on the platform: Poona" in done["reply"]
-    assert "matches" not in done["reply"] and done["event_id"] in done["reply"]
+    assert "matches" not in done["reply"] and mask_event_id(done["event_id"]) in done["reply"]
+    assert done["event_id"] not in done["reply"]
 
 
 # ---------------------------------------------------------------- while it is running
