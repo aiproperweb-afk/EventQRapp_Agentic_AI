@@ -73,7 +73,7 @@ TOPICS: tuple[Topic, ...] = (
         r"\b(?:card (?:number|details)|credit card|debit card|upi|net ?banking|bank (?:account|details)|razorpay|cvv)\b",
     ),
     _topic(
-        "invitations", "add guests, send invitations or download cards",
+        "invitations", "send invitations or download cards",
         (
             "Open Invitees Management (administrators: Event > Add Invitees) and choose the event.",
             "Press Add Invitees to upload your list. It needs Name, Email, Mobile and No of Guests (how many people the guest's QR code admits); Download Excel Sample shows the columns.",
@@ -83,7 +83,6 @@ TOPICS: tuple[Topic, ...] = (
         r"\b(?:send|resend|blast|deliver|share|dispatch|forward|push|distribute)\b.{0,40}\b(?:invitations?|invites?|cards?|qr(?: codes?)?|pass(?:es)?)\b",
         r"\b(?:e-?mail|mail|whatsapp|message|text)\s+(?:the|my|our|these|those|all(?: the)?)\s+(?:invitations?|invites?|cards?|qr(?: codes?)?|pass(?:es)?)\b",
         r"\bdownload\b.{0,25}\b(?:cards?|qr|pass(?:es)?)\b",
-        r"\b(?:add|upload|import)\b.{0,30}\b(?:guests?|invitees?|guest list|invitee list|excel)\b",
         r"\binvite (?:them|everyone|all|these)\b",
     ),
     _topic(
@@ -116,21 +115,12 @@ TOPICS: tuple[Topic, ...] = (
         r"\b(?:delete|remove|close|deactivate)\b.{0,15}\baccounts?\b",
     ),
     _topic(
-        "event_removal", "cancel or delete events",
+        "staff", "create administrators or change anyone's role or permissions",
         (
-            "Open Event Management (administrators: Event > Events) and open the event.",
-            "Press Cancel Event. Guests who were invited are told.",
-            "Delete Event appears for past or cancelled events and asks you to type the event's name.",
+            "Roles and permissions are set by the administrator, from the web.",
+            "I can add a system user, and assign them to an event or remove them from it.",
         ),
-        rf"\b(?:cancel|delete|remove|call off)\b.{{0,30}}\b(?:events?|{'|'.join(EVENT_NOUNS)})s?\b",
-    ),
-    _topic(
-        "staff", "manage users, staff or their permissions",
-        (
-            "Open User Management (administrators: Event > Add User or All Users).",
-            "Add a system user there, then open the event and use Assign Users.",
-        ),
-        r"\b(?:add|assign|remove|create|delete|manage|change)\b(?:\s+(?:a|an|the|new|my|our|this|that|more|\d+))*\s+(?:system users?|staff|users?|team members?|volunteers?|admins?)\b",
+        r"\b(?:add|assign|remove|create|delete|manage|change)\b(?:\s+(?:a|an|the|new|my|our|this|that|more|\d+))*\s+(?:admins?|administrators?)\b",
         r"\b(?:add|assign|remove|change|give|grant|manage)\b.{0,30}\b(?:roles?|permissions?|admin (?:access|rights))\b",
         r"\bmake\b.{0,30}\b(?:an? )?admin\b",
     ),

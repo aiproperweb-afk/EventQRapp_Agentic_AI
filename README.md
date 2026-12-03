@@ -74,6 +74,9 @@ with their status and attempts, `differences`, and `checked`, whether it was rea
 ```
 
 Send an option's `value`, or the typed text, under the question's `id`.
+
+**Tasks on existing events** (edit, cancel, delete, guests, staff) use the same calls: the questions come with status `needs_input`, the
+confirmation is the question `task_confirm`, and the task ends with status `task_done` and what happened in `reply`.
 Errors: 401 sign in again, 403 not allowed (check-in staff cannot create events), 404 not your conversation, 409 a decision for an earlier version or already made, previous message
 still running or answers sent when nothing was asked, 422 invalid request or an answer to a question that was not asked, 429 too many requests, 503 backend or database unavailable.
 

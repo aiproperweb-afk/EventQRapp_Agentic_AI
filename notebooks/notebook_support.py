@@ -27,6 +27,7 @@ NOTEBOOKS = (
     ("phase9_write_tools.ipynb", "Phase 9: write tools"),
     ("phase10_execution.ipynb", "Phase 10: execution and verification"),
     ("phase11_12_clients_and_hardening.ipynb", "Phases 11 and 12: chat clients and hardening"),
+    ("tasks_on_events.ipynb", "Tasks on existing events: edit, cancel, delete, guests, staff"),
 )
 
 

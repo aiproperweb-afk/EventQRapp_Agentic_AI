@@ -34,7 +34,7 @@ def route_by_intent(state: EventAgentState) -> str:
     if intent == IntentCategory.CREATE_EVENT.value:
         return "extract_requirements"
     if intent == IntentCategory.UPDATE_EVENT.value:
-        return "handle_update_event"
+        return "hand_to_manage" if state.get("manage") else "handle_update_event"
     if intent == IntentCategory.MANAGE_SESSIONS.value:
         return "handle_manage_sessions"
     return "handle_general_query"

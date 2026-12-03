@@ -562,3 +562,95 @@ def test_the_real_backend_refuses_what_validation_refuses(backend: dict) -> None
         assert post(backend, "organizer", f"/api/v1/events/{event_id}/sessions", session).status_code >= 400, session
     longest_session = post(backend, "organizer", f"/api/v1/events/{event_id}/sessions", {"name": "🎉" * 50, "schedule": hour})
     assert longest_session.status_code == 201, longest_session.text
+
+
+def test_tasks_on_an_existing_event(backend: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every task the assistant offers, said in the chat and confirmed, against the platform's real rules and reply shapes."""
+    monkeypatch.setattr(get_settings(), "lgpsm_backend_base_url", backend["url"])
+    app.dependency_overrides[get_agent_service] = memory_service
+    api = TestClient(app)
+    headers = {"Authorization": f"Bearer {backend['tokens']['organizer']}"}
+
+    def read(path: str) -> object:
+        return httpx.get(f"{backend['url']}{path}", headers=headers, timeout=60).json().get("data")
+
+    def say(message: str) -> dict:
+        return api.post("/api/agent/threads", json={"message": message}, headers=headers).json()
+
+    def answer(reply: dict, **answers: str) -> dict:
+        return api.post(f"/api/agent/threads/{reply['thread_id']}/messages", json={"answers": answers}, headers=headers).json()
+
+    def done(reply: dict, typed: str = "") -> str:
+        assert reply["status"] == "needs_input" and [q["id"] for q in reply["questions"]] == ["task_confirm"], reply
+        after = answer(reply, task_confirm=typed or reply["questions"][0]["options"][0]["value"])
+        assert after["status"] == "task_done" and "Done." in after["reply"], after
+        return after["reply"]
+
+    try:
+        made = httpx.post(f"{backend['url']}/api/v1/events", headers=headers, timeout=60, json={
+            "title": "Task Summit", "categoryId": backend["corporateId"], "location": {"address": "Pune"}, "hostName": "Soil Trust",
+            "contactNumber": "9876543210", "schedule": {"start": "2031-04-02T04:30:00.000Z", "end": "2031-04-02T11:30:00.000Z"},
+        }).json()
+        event_id = made["data"]["eventId"]
+        session = post(backend, "organizer", f"/api/v1/events/{event_id}/sessions", {"name": "Main", "schedule": {"start": "2031-04-02T04:30:00.000Z", "end": "2031-04-02T11:30:00.000Z"}})
+        assert session.status_code == 201, session.text
+
+        done(say("change the name from task summit to Task Run1"))
+        done(say("change the venue of Task Run1 to Town Hall and the date to 12 June 2031"))
+        event = read(f"/api/v1/events/{event_id}")
+        assert (event["title"], event["location"]["address"], event["schedule"]["start"]) == ("Task Run1", "Town Hall", "2031-06-12T04:30:00.000Z")
+        assert read(f"/api/v1/events/{event_id}/sessions")[0]["schedule"]["start"] == "2031-06-12T04:30:00.000Z"
+
+        done(answer(say("add guest Ravi Kumar to Task Run1, ravi@example.com for 2 people"), person_phone="SKIP"))
+        assert [g["name"] for g in read(f"/api/v1/events/{event_id}/invitees")] == ["Ravi Kumar"]
+        done(say("remove guest Ravi from Task Run1"))
+        assert read(f"/api/v1/events/{event_id}/invitees") == []
+
+        # this test server cannot send e-mail, so the platform refuses the new account and the assistant says so
+        wanted = answer(say("add a system user Meena Das, meena@example.com"), person_phone="SKIP")
+        refused = answer(wanted, task_confirm=wanted["questions"][0]["options"][0]["value"])
+        assert "was not added" in refused["reply"], refused
+        assert post(backend, "organizer", "/api/users", {"fullName": "Meena Das", "email": "meena@example.com", "role": "SYSTEM_USER", "password": "Temp-pass-1234"}).status_code == 201
+        done(say("assign Meena to the Task Run1 event"))
+        assert len(read(f"/api/v1/events/{event_id}/assignments")) == 1
+        done(say("unassign Meena from Task Run1"))
+        assert read(f"/api/v1/events/{event_id}/assignments") == []
+
+        done(say("cancel the Task Run1 event"))
+        assert read(f"/api/v1/events/{event_id}")["status"] == "CANCELLED"
+        done(say("delete the Task Run1 event"), typed="Task Run1")
+        assert httpx.get(f"{backend['url']}/api/v1/events/{event_id}", headers=headers, timeout=60).status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_an_administrators_tasks_on_an_organizers_event(backend: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "lgpsm_backend_base_url", backend["url"])
+    app.dependency_overrides[get_agent_service] = memory_service
+    api = TestClient(app)
+    headers = {"Authorization": f"Bearer {backend['tokens']['admin']}"}
+
+    def done(message: str, **answers: str) -> None:
+        reply = api.post("/api/agent/threads", json={"message": message}, headers=headers).json()
+        path = f"/api/agent/threads/{reply['thread_id']}/messages"
+        if answers:
+            reply = api.post(path, json={"answers": answers}, headers=headers).json()
+        assert [q["id"] for q in reply["questions"]] == ["task_confirm"], reply
+        after = api.post(path, json={"answers": {"task_confirm": reply["questions"][0]["options"][0]["value"]}}, headers=headers).json()
+        assert "Done." in after["reply"], after
+
+    try:
+        made = post(backend, "organizer", "/api/v1/events", {
+            "title": "Admin Check", "categoryId": backend["corporateId"], "location": {"address": "Pune"}, "hostName": "Soil Trust",
+            "contactNumber": "9876543210", "schedule": {"start": "2031-05-02T04:30:00.000Z", "end": "2031-05-02T11:30:00.000Z"},
+        }).json()["data"]["eventId"]
+        assert post(backend, "admin", "/api/users", {"fullName": "Nila Roy", "email": "nila@example.com", "role": "SYSTEM_USER", "password": "Temp-pass-1234", "organizerId": backend["organizerId"]}).status_code == 201
+        done("change the venue of Admin Check to Town Hall")
+        done("add guest Ravi Kumar to Admin Check, ravi@example.com for 1 people", person_phone="SKIP")
+        done("remove guest Ravi from Admin Check")
+        done("assign Nila to the Admin Check event")
+        done("unassign Nila from Admin Check")
+        done("cancel the Admin Check event")
+        assert made
+    finally:
+        app.dependency_overrides.clear()

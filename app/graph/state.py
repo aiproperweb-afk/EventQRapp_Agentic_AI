@@ -76,6 +76,9 @@ class EventAgentState(TypedDict, total=False):
     review: dict[str, Any]
     decision: dict[str, Any]
     event_id: str | None
+    # a task on an existing event being worked out, and the event this conversation last worked on
+    manage: dict[str, Any] | None
+    focus_event_id: str | None
     execution: dict[str, Any]
     node_trace: Annotated[list[str], operator.add]
     errors: Annotated[list[str], operator.add]

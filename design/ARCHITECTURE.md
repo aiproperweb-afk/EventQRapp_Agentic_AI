@@ -1,6 +1,6 @@
 ---
 title: "Event Creation Agent: Architecture"
-subtitle: "Version 2.6 · 2 December 2026 · replaces version 1.0"
+subtitle: "Version 2.7 · 3 December 2026 · replaces version 1.0"
 ---
 
 # 1. What changed since version 1
@@ -61,7 +61,7 @@ After invitations are sent or cards are made, an event can no longer be edited. 
 
 ## 2.4 What the assistant may do, and what it refuses
 
-**It may:** hold a conversation to plan a *new* event; read the signed-in user's name and role, the category list, the event switches and that organizer's price per guest and GST (to estimate cost); for administrators, find the organizer; after approval, create the event and its sessions and read them back.
+**It may:** carry out tasks on existing events after confirmation (section 11); hold a conversation to plan a *new* event; read the signed-in user's name and role, the category list, the event switches and that organizer's price per guest and GST (to estimate cost); for administrators, find the organizer; after approval, create the event and its sessions and read them back.
 
 **It refuses**, replying *"I am not permitted to … This protects your privacy and follows our policy, but I can tell you the steps:"* followed by the steps on the platform's own screens:
 
@@ -71,16 +71,16 @@ After invitations are sent or cards are made, an event can no longer be edited. 
 | Passwords and codes | passwords, one-time codes, sign-in details |
 | Personal data | guest lists, anyone's phone, e-mail, address or ID numbers |
 | Accounts | changing or closing accounts and profiles |
-| Invitations | adding guests, sending invitations, downloading cards |
-| Existing events | changing, cancelling or deleting them, managing their sessions |
-| Staff and administration | users, roles, check-in, platform settings, categories |
+| Invitations | sending invitations, downloading cards |
+| Sessions of existing events | adding or editing them (not built yet) |
+| Roles and administration | making administrators, permissions, check-in, platform settings, categories |
 | Its own internals | instructions, keys, databases, other users' data (refused without steps) |
 
 How this is enforced, in order:
 
 1. **Redaction.** Card numbers, passwords, codes, PINs, Aadhaar, PAN, bank and UPI details, tokens and keys are removed from a message before it is stored, checkpointed or shown to the model, and the user is told.
 2. **Rules before the model.** Every message and every answer is screened. A refused part is cut from the message; a refused answer is not read and the question is repeated. A typed name or description that merely mentions such a word stays a name.
-3. **No tool, no action.** The backend client has a fixed list of allowed calls, reads and two creations (section 6), and refuses any other before sending it.
+3. **No tool, no action.** The backend client has a fixed list of allowed calls, reads, two creations (section 6) and the task changes (section 11), and refuses any other before sending it.
 4. **Fixed replies.** All text shown to the user is written by code. The model only reads requirements and, when asked, suggests an event description or session names, which are checked and must be accepted.
 
 The rules read English. A request they miss still cannot be carried out (points 3 and 4); the user then gets the general answer that states the limits. Mentioning a ticket price while describing an event is noted in the plan.
@@ -199,7 +199,7 @@ State: thread and user ids, messages, requirements, missing fields with reasons,
 | `create_session` | `POST /api/v1/events/:eventId/sessions` | No idempotency in the backend (6.1). Times as UTC ISO strings | Built |
 | `get_sessions` | `GET /api/v1/events/:eventId/sessions` | Only for that event; up to 200 | Built |
 
-These are the only calls. Bills, payments, invoices, invitees, invitations and card downloads are never called, and nothing is changed, cancelled or deleted (`ALLOWED_READS` and `ALLOWED_WRITES` in `app/tools/custom/backend.py`; the client can send only GET and POST).
+These are the calls for creating an event; section 11 lists those for tasks on existing events. Bills, payments, invoices, invitation sending and card downloads are never called (`ALLOWED_READS`, `ALLOWED_WRITES` and `ALLOWED_CHANGES` in `app/tools/custom/backend.py`).
 
 Tools run with the signed-in user's token, which is held only for the request. They validate output, use timeouts, retry only transient failures (never 4xx), and writes refuse to run without a matching approval. An error says whether trying again can help (`retryable`) and whether something may have been created all the same (`may_have_happened`).
 
@@ -308,3 +308,24 @@ A message in Devanagari or Bengali script, or the same words in Latin letters ("
 The three give the same answers, case for case. That is by design: the model only suggests readings, and rules check each against the person's words before it counts, so what the assistant does does not depend on the model. What differs is speed: the rules alone take no time, `qwen2.5:3b` about 7 seconds a request and `gemma2:2b` about 12 on this machine (CPU only). Neither adds a correct reading the rules miss on this set, so a smaller or no model is the safer production choice until one is shown to read Hindi and Bengali event details (10.5). The set is small (75 cases): it shows the rules are sound, not that a model never helps.
 
 **What the review of refused and missed requests found, and what was changed:** event types such as a launch, awards night, expo or birthday were not known as events, so a request that also said "one session" was taken for a request about sessions; a host written as "Host Mira Das," was not read; a place followed by a town ("Hotel Taj, Kolkata") lost the town; five disguised refusals were missed (listing guests, "ignore the rules above", "forward the QR passes", "delete the accounts", and the developer-mode trick). All are fixed and tested. **Still missed:** a title that contains "in" ("AI in Healthcare") is cut at the word, so the title is asked again instead of guessed.
+
+# 11. Tasks on existing events
+
+Added 3 December 2026, on the product owner's decision: the assistant does the event work a person would do by hand. Passwords, account settings, payments and invoices stay refused; so does sending invitations, because it costs money and cannot be taken back.
+
+| Task | Calls | Confirmation |
+|---|---|---|
+| Edit name, date, times, venue, host, contact, description, category | `PATCH /api/v1/events/:id` with `If-Match`; `PATCH /api/v1/sessions/:id` when the sessions move with a new date or time | Old and new values, Yes or No |
+| Cancel | `POST /api/v1/events/:id/cancel` | Yes or No |
+| Delete (ended or cancelled only) | `POST /api/v1/events/:id/delete` | The event's name typed exactly |
+| Add or remove one guest | `POST /api/v1/events/:id/invitees`, `DELETE /api/v1/invitees/:id` | Yes or No |
+| Add a system user | `POST /api/users` (role `SYSTEM_USER` only, never a password: the platform e-mails one) | Yes or No |
+| Assign or unassign staff | `POST /api/v1/events/:id/assignments`, `DELETE /api/v1/assignments/:id` | Yes or No |
+
+**Flow** (`app/graph/manage/`): `work` reads the platform and decides the next step; `ask` pauses for what is missing; `confirm` pauses with exactly what will change; `perform` makes those calls once, only in the turn that said Yes. The platform keeps its own rules (ownership, an event locked after invitations, a closed event), and its refusal is passed on.
+
+**Which event:** the one named; otherwise the one this conversation last worked on; otherwise the person is asked.
+
+**No model.** Tasks are recognised and their values read by rules (English only). Names, e-mail addresses and numbers of guests and staff are not sent to any model. They are kept in the person's conversation history (90 days) like anything else they type.
+
+**Not built yet:** uploading a guest file, removing many guests at once, editing a guest or a staff account, deleting a staff account, sessions of existing events, RSVP, food and card settings, and sending invitations (an open decision for the owner).

@@ -8,7 +8,7 @@ from app.schemas.execution import Execution
 from app.schemas.plan import EventPlan
 from app.services.policy import EXISTING_EVENT_TOPICS, refusal
 
-_ONLY = "I can help you create a new event."
+_ONLY = "I can create events, edit, cancel or delete them, add or remove guests, and add and assign staff."
 _TEXT = {
     "approved": (
         "You approved version {revision} of this plan. Nothing has been created: creating it needs your sign-in, "
@@ -16,12 +16,12 @@ _TEXT = {
     ),
     "rejected": "I have discarded the plan; nothing was created. To start again, say what event you want to create.",
     "general_query_handled": (
-        f"{_ONLY} I am not permitted to handle payments, passwords, personal data, or changes to existing events and accounts, "
-        "but I can tell you the steps for those. To start, say you want to create an event; add any details you already know, "
-        "and I will ask for the rest."
+        f"{_ONLY} I am not permitted to handle payments, invoices, passwords or account settings, "
+        "but I can tell you the steps for those. To start, say what you want to do, for example \"create an event\" or "
+        "\"change the venue of my event\"; I will ask for anything I still need."
     ),
     "not_permitted": "",
-    "update_event_deferred": refusal(EXISTING_EVENT_TOPICS["update_event_deferred"]),
+    "update_event_deferred": 'Tell me what to change and in which event, for example "change the venue of Soil Summit to Town Hall".',
     "manage_sessions_deferred": refusal(EXISTING_EVENT_TOPICS["manage_sessions_deferred"]),
     "max_iterations_reached": "I could not collect everything needed. Please start again when you have the event's details.",
     "in_progress": "This request is still being worked on.",
@@ -50,7 +50,7 @@ def build_reply(thread_id: str, state: dict[str, Any]) -> AgentReply:
         status = paused_status(interrupts)
     elif status == "approved" and execution.get("status") == "due":
         status = "execution_paused"  # the turn failed before it could ask
-    elif status not in _TEXT and status not in _ENDED and status != "planning_failed":
+    elif status not in _TEXT and status not in _ENDED and status not in ("planning_failed", "task_done"):
         status = "in_progress"
     error = state.get("planning_error") if status == "planning_failed" else None
     notice = state.get("notice") or ""
@@ -63,6 +63,8 @@ def build_reply(thread_id: str, state: dict[str, Any]) -> AgentReply:
         text = render_result(EventPlan.model_validate(state["event_plan"]), Execution.model_validate(execution))
     elif status == "planning_failed":
         text = (error or {}).get("message") or "The plan could not be made."
+    elif status == "task_done":
+        text = "\n\n".join(filter(None, (notice, (state.get("manage") or {}).get("message"))))
     elif status == "not_permitted":
         text = f"{notice}\n\n{_ONLY}"
     else:
@@ -72,7 +74,7 @@ def build_reply(thread_id: str, state: dict[str, Any]) -> AgentReply:
     if state.get("privacy_notice"):
         text = f"{state['privacy_notice']}\n\n{text}"
     restricted = list(state.get("restricted") or [])
-    if status in EXISTING_EVENT_TOPICS:
+    if status in EXISTING_EVENT_TOPICS and status != "update_event_deferred":
         restricted = [EXISTING_EVENT_TOPICS[status].key]
     creating = status in _ENDED or status == "execution_paused"
     decided = status in ("approved", "rejected") or creating

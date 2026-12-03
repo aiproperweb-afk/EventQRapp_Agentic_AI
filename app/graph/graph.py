@@ -14,6 +14,7 @@ from langgraph.graph import END, START, StateGraph
 from app.graph.conversation.graph import build_conversation_graph
 from app.graph.conversation.nodes import UNFINISHED
 from app.graph.execution.graph import build_execution_graph
+from app.graph.manage.graph import build_manage_graph
 from app.graph.planning.graph import build_planning_graph
 from app.graph.review.graph import build_review_graph
 from app.graph.state import EventAgentState
@@ -41,6 +42,8 @@ def _as_node(subgraph: Any) -> Callable[[EventAgentState], dict[str, Any]]:
 
 
 def _after_conversation(state: EventAgentState) -> str:
+    if state.get("status") == "manage_requested":
+        return "manage"
     return "planning" if state.get("status") == "ready_for_planning" else END
 
 
@@ -73,15 +76,17 @@ def build_agent_graph(checkpointer=None):
     graph = StateGraph(EventAgentState)
     graph.add_node("start_turn", _start_turn)
     graph.add_node("conversation", _as_node(build_conversation_graph()))
+    graph.add_node("manage", _as_node(build_manage_graph()))
     graph.add_node("planning", _as_node(build_planning_graph()))
     graph.add_node("review", _as_node(build_review_graph()))
     graph.add_node("execution", _as_node(build_execution_graph()))
     graph.add_edge(START, "start_turn")
     graph.add_conditional_edges("start_turn", _after_start, ["conversation", "execution"])
-    graph.add_conditional_edges("conversation", _after_conversation, ["planning", END])
+    graph.add_conditional_edges("conversation", _after_conversation, ["planning", "manage", END])
     graph.add_conditional_edges("planning", _after_planning, ["conversation", "review", END])
     graph.add_conditional_edges("review", _after_review, ["conversation", "execution", END])
     graph.add_edge("execution", END)
+    graph.add_edge("manage", END)
     return graph.compile(
         checkpointer=(
             build_checkpointer() if checkpointer is None else checkpointer

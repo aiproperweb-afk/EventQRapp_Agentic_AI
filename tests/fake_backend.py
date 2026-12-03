@@ -63,10 +63,33 @@ class FakeBackend:
         # every write received: path, body, Idempotency-Key
         self.sent: list[tuple[str, dict[str, Any], str | None]] = []
         self.write_failures: list[tuple[Any, bool]] = []
+        # tasks on existing events: what was changed (method, path, body), the headers sent, and what there is to change
+        self.changed: list[tuple[str, str, dict[str, Any] | None]] = []
+        self.headers: list[dict[str, str]] = []
+        self.change_failures: list[httpx.Response] = []
+        self.guests: dict[str, list[dict[str, Any]]] = {}
+        self.assignments: dict[str, list[dict[str, Any]]] = {}
 
     def fail_write(self, failure: Any, *, carried_out: bool = False) -> None:
         """Answer the next write with `failure` (an exception, a status code or a reply), after doing it when `carried_out`."""
         self.write_failures.append((failure, carried_out))
+
+    def fail_change(self, status: int, code: str, message: str) -> None:
+        self.change_failures.append(httpx.Response(status, json={"success": False, "code": code, "message": message}))
+
+    def change(self, request: httpx.Request) -> httpx.Response:
+        assert self.accepts_writes is True, "a change was sent that the test did not expect"
+        path = request.url.path
+        body = json.loads(request.content) if request.content else None
+        if self.change_failures:
+            return self.change_failures.pop(0)
+        self.changed.append((request.method, path, body))
+        self.headers.append(dict(request.headers))
+        if found := re.fullmatch(rf"{EVENTS}/([0-9a-f]{{24}})/assignments", path):
+            number = sum(len(rows) for rows in self.assignments.values()) + 1
+            person = next(u for u in USERS.values() if u["_id"] == body["userId"])
+            self.assignments.setdefault(found[1], []).append({"_id": f"6a{number:022x}", "userId": person})
+        return httpx.Response(200, json={"success": True})
 
     @property
     def transport(self) -> httpx.MockTransport:
@@ -76,6 +99,10 @@ class FakeBackend:
         path = request.url.path
         self.calls.append(f"{request.method} {path}")
         writing = request.method != "GET"
+        # creating an event and its sessions is `post`; everything else that writes is a confirmed task
+        creating = request.method == "POST" and (path == EVENTS or EVENT_SESSIONS.fullmatch(path))
+        if writing and not creating:
+            return self.change(request)
         if writing:
             allowed = request.method == "POST" and (path == EVENTS or EVENT_SESSIONS.fullmatch(path))
             open_ = self.accepts_writes() if callable(self.accepts_writes) else self.accepts_writes
@@ -153,6 +180,17 @@ class FakeBackend:
         return bool(event) and (me["role"] == "ADMIN" or event["organizerId"]["_id"] == me["_id"])
 
     def data(self, path: str, params: dict[str, str], me: dict[str, Any]) -> Any:
+        if path == EVENTS:
+            return [e for event_id, e in self.events.items() if self.visible(event_id, me)]
+        if found := re.fullmatch(rf"{EVENTS}/([0-9a-f]{{24}})/(invitees|assignments)", path):
+            if not self.visible(found[1], me):
+                return None
+            if found[2] == "assignments":
+                return self.assignments.get(found[1], [])
+            wanted = params.get("search", "").casefold()
+            return [g for g in self.guests.get(found[1], []) if any(wanted in str(g.get(k, "")).casefold() for k in ("name", "email", "mobile"))]
+        if path == "/api/users" and params.get("role") == "SYSTEM_USER":
+            return [u for u in USERS.values() if u["role"] == "SYSTEM_USER"]
         if found := EVENT_SESSIONS.fullmatch(path):
             if not self.visible(found[1], me):
                 return None

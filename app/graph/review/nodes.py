@@ -16,6 +16,7 @@ from app.core.config import get_settings
 from app.graph.conversation.grounding import EVENT_NOUNS
 from app.graph.conversation.nodes import REQUEST_LIKE
 from app.graph.conversation.platform_match import match_platform_details
+from app.graph.manage.understand import understand
 from app.graph.planning.nodes import draft_plan, read_platform, validate_plan
 from app.graph.planning.validation import check_requirements
 from app.graph.review.approvals import approval_id, cannot_check, plan_digest
@@ -294,6 +295,9 @@ def apply_decision(state: EventAgentState) -> dict[str, Any]:
         return _ask_again(_CHOOSE if step == "decide" else f"{_CHOOSE} To see the plan again, pick that option.", step)
     if _ANOTHER.match(text):
         return _ask_again("To start a different event, choose Reject first and then describe it. To change this plan, say what to change.", step)
+    # tasks on other events wait until this plan is decided
+    if (task := understand(text)) and task["action"] != "edit_event" and REQUEST_LIKE.search(text):
+        return _ask_again("Approve or reject this plan first. After that, ask me again and I will do it.", step)
     # a change in words goes through the same screening as any message
     refused, text = _screen(text)
     notice: dict[str, Any] = {}

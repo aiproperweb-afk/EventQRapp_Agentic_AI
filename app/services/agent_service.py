@@ -30,7 +30,7 @@ from app.utils.turn import use_turn
 _DECISION = re.compile(r"^(?:approve|edit|reject|keep):(?P<approval>[0-9a-f-]{36})$")
 # option values the agent itself made (a decision on a plan version, a platform id): ids hold digits that can look like a personal
 # number, so a value that is exactly one of these is left as it is
-_OWN_VALUE = re.compile(r"(?:(?:approve|edit|reject|keep|retry|stop):[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{24})")
+_OWN_VALUE = re.compile(r"(?:(?:approve|edit|reject|keep|retry|stop|do|drop):[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{24})")
 log = logging.getLogger("app.agent")
 _UNAVAILABLE = "The agent database cannot be reached. Check AGENT_MONGO_URI and that MongoDB is running."
 

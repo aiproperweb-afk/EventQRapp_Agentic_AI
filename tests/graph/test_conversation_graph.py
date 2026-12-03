@@ -100,8 +100,8 @@ def test_non_create_intents_do_not_enter_creation_flow() -> None:
         config=config,
     )
     assert res_update["intent"] == IntentCategory.UPDATE_EVENT.value
-    assert res_update["status"] == "update_event_deferred"
-    assert "handle_update_event" in res_update["node_trace"]
+    assert res_update["status"] == "manage_requested"
+    assert "hand_to_manage" in res_update["node_trace"]
     assert "extract_requirements" not in res_update["node_trace"]
     assert "planning_placeholder" not in res_update["node_trace"]
 

@@ -376,7 +376,7 @@ def test_an_option_sent_with_a_message_does_nothing(api: Harness) -> None:
     assert after["status"] == "execution_paused" and len(api.backend.sent) == sent
 
 
-@pytest.mark.parametrize(("message", "subject"), [("show my invoices", "payments"), ("cancel my other event", "changing_events")])
+@pytest.mark.parametrize(("message", "subject"), [("show my invoices", "payments"), ("what is my password?", "password")])
 def test_restricted_requests_are_still_refused_while_waiting(api: Harness, message: str, subject: str) -> None:
     reply = paused(api, 400, after=1)
 

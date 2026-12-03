@@ -22,8 +22,8 @@ _CODES = {401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND", 429: "RATE_LI
 
 
 _ID = r"[0-9a-fA-F]{24}"
-# Every call the agent may make: these reads and the two writes below. Anything else (payments, bills, invitees, invitations, other
-# accounts' data) is refused here, before it is sent. A later phase that needs a new call has to add it to these lists.
+# Every call the agent may make: these reads and the writes below. Anything else (payments, bills, sending invitations, passwords,
+# account settings) is refused here, before it is sent. A new call has to be added to these lists.
 ALLOWED_READS = tuple(
     re.compile(pattern)
     for pattern in (
@@ -31,10 +31,25 @@ ALLOWED_READS = tuple(
         r"/api/v1/billing/rate", r"/api/users", rf"/api/users/{_ID}", rf"/api/users/{_ID}/rate",
         # reading back what the agent created (the write tools ask only about the event of the approved plan)
         rf"/api/v1/events/{_ID}", rf"/api/v1/events/{_ID}/sessions",
+        # for tasks on an existing event: the person's own events, one event's guests (to find the one to remove) and its staff
+        r"/api/v1/events", rf"/api/v1/events/{_ID}/invitees", rf"/api/v1/events/{_ID}/assignments",
     )
 )
-# POST only: create an event, and add a session to one. Nothing is changed, cancelled, deleted, sent or paid.
+# post(): what the creation of an approved plan does, create an event and add a session to one.
 ALLOWED_WRITES = tuple(re.compile(pattern) for pattern in (r"/api/v1/events", rf"/api/v1/events/{_ID}/sessions"))
+# change(): tasks on an existing event, each carried out only after the person confirms it
+ALLOWED_CHANGES = tuple(
+    (method, re.compile(pattern))
+    for method, pattern in (
+        ("PATCH", rf"/api/v1/events/{_ID}"), ("PATCH", rf"/api/v1/sessions/{_ID}"),
+        ("POST", rf"/api/v1/events/{_ID}/cancel"), ("POST", rf"/api/v1/events/{_ID}/delete"),
+        ("POST", rf"/api/v1/events/{_ID}/invitees"), ("DELETE", rf"/api/v1/invitees/{_ID}"),
+        ("POST", rf"/api/v1/events/{_ID}/assignments"), ("DELETE", rf"/api/v1/assignments/{_ID}"),
+        ("POST", r"/api/users"),
+    )
+)
+# the only things a new account made through the assistant may carry: no password (the platform e-mails one) and no other role
+_STAFF_FIELDS = frozenset({"fullName", "email", "phone", "role", "organizerId"})
 # a write that got no usable answer for one of these reasons may be sent again at once, when the backend can recognise the repeat
 _SEND_AGAIN = frozenset({"TIMEOUT", "UNAVAILABLE"})
 
@@ -42,8 +57,8 @@ _SEND_AGAIN = frozenset({"TIMEOUT", "UNAVAILABLE"})
 def _allowed(path: str, params: dict[str, Any] | None) -> bool:
     if not any(pattern.fullmatch(path) for pattern in ALLOWED_READS):
         return False
-    # the user list may only be searched for organizers
-    return path != "/api/users" or (params or {}).get("role") == "ORGANIZER"
+    # the user list may only be searched for organizers and for system users
+    return path != "/api/users" or (params or {}).get("role") in ("ORGANIZER", "SYSTEM_USER")
 
 
 class BackendError(Exception):
@@ -112,22 +127,31 @@ class BackendClient:
 
         return self._retrying(once, lambda exc: exc.code in _SEND_AGAIN)
 
+    def change(self, method: str, path: str, body: dict[str, Any] | None = None, *, headers: dict[str, str] | None = None) -> Any:
+        """One confirmed change, sent once (never repeated). Returns the reply's `data`, which some of these routes do not send."""
+        if not any(method == allowed and pattern.fullmatch(path) for allowed, pattern in ALLOWED_CHANGES):
+            raise BackendError("NOT_PERMITTED", f"The assistant is not permitted to call {method} {path}.")
+        if path == "/api/users" and ((body or {}).get("role") != "SYSTEM_USER" or set(body or {}) - _STAFF_FIELDS):
+            raise BackendError("NOT_PERMITTED", "The assistant may only add system users.")
+        request = {} if body is None else {"json": body}
+        return self._send(method, path, headers=headers, data_optional=True, **request)
+
     def _retrying(self, action: Callable[[], Any], again: Callable[[BackendError], bool]) -> Any:
         extra = {} if self._sleep is None else {"sleep": self._sleep}
         return call_with_retries(action, is_transient=lambda exc: isinstance(exc, BackendError) and again(exc), **extra)
 
-    def _send(self, method: str, path: str, *, headers: dict[str, str] | None = None, **request: Any) -> Any:
+    def _send(self, method: str, path: str, *, headers: dict[str, str] | None = None, data_optional: bool = False, **request: Any) -> Any:
         """One request, logged with how long it took and how it ended (never the token, the body or the answer)."""
         started = time.perf_counter()
         try:
-            data = self._sent(method, path, headers=headers, **request)
+            data = self._sent(method, path, headers=headers, data_optional=data_optional, **request)
         except BackendError as exc:
             log_event(log, "backend_call", level=logging.WARNING, method=method, path=path_shape(path), duration_ms=round((time.perf_counter() - started) * 1000), outcome=exc.code, status=exc.status or 0)
             raise
         log_event(log, "backend_call", method=method, path=path_shape(path), duration_ms=round((time.perf_counter() - started) * 1000), outcome="ok")
         return data
 
-    def _sent(self, method: str, path: str, *, headers: dict[str, str] | None = None, **request: Any) -> Any:
+    def _sent(self, method: str, path: str, *, headers: dict[str, str] | None = None, data_optional: bool = False, **request: Any) -> Any:
         writing = method != "GET"
         sent = {"Authorization": f"Bearer {self._token.get_secret_value()}", "Accept": "application/json", **(headers or {})}
         try:
@@ -142,10 +166,10 @@ class BackendClient:
                 "UNAVAILABLE", f"The LGPSM server could not be reached ({method} {path}: {type(exc).__name__}).",
                 retryable=True, may_have_happened=writing,
             ) from None
-        return self._read(method, path, reply)
+        return self._read(method, path, reply, data_optional)
 
     @staticmethod
-    def _read(method: str, path: str, reply: httpx.Response) -> Any:
+    def _read(method: str, path: str, reply: httpx.Response, data_optional: bool = False) -> Any:
         status, writing = reply.status_code, method != "GET"
         if status in _TRANSIENT_STATUSES:
             raise BackendError(
@@ -168,8 +192,8 @@ class BackendClient:
                 # only a 4xx proves that nothing was created
                 may_have_happened=writing and (running or not 400 <= status < 500),
             )
-        if not isinstance(body, dict) or body.get("success") is not True or "data" not in body:
+        if not isinstance(body, dict) or body.get("success") is not True or ("data" not in body and not data_optional):
             raise BackendError(
                 "BAD_RESPONSE", f"The LGPSM server's reply to {method} {path} was not understood.", status=status, may_have_happened=writing
             )
-        return body["data"]
+        return body.get("data")

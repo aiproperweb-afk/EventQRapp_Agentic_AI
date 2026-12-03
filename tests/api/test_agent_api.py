@@ -194,7 +194,7 @@ def test_a_second_message_while_one_is_running_is_refused(api: Harness) -> None:
 def test_other_requests_get_a_plain_answer(api: Harness) -> None:
     body = api.send("What can you do?").json()
 
-    assert body["status"] == "general_query_handled" and "create a new event" in body["reply"]
+    assert body["status"] == "general_query_handled" and "I can create events" in body["reply"]
     assert body["plan"] is None
 
 

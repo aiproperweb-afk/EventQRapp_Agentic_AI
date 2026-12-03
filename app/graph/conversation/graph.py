@@ -9,6 +9,7 @@ from app.graph.conversation.nodes import (
     completeness_check,
     detect_intent,
     extract_requirements,
+    hand_to_manage,
     handle_general_query,
     handle_manage_sessions,
     handle_max_iterations,
@@ -53,6 +54,7 @@ def build_conversation_graph(checkpointer=None):
     # Intent placeholders
     graph.add_node("handle_general_query", handle_general_query)
     graph.add_node("handle_update_event", handle_update_event)
+    graph.add_node("hand_to_manage", hand_to_manage)
     graph.add_node("handle_manage_sessions", handle_manage_sessions)
 
     # Boundary and safety nodes
@@ -78,6 +80,7 @@ def build_conversation_graph(checkpointer=None):
         {
             "extract_requirements": "extract_requirements",
             "handle_update_event": "handle_update_event",
+            "hand_to_manage": "hand_to_manage",
             "handle_manage_sessions": "handle_manage_sessions",
             "handle_general_query": "handle_general_query",
         },
@@ -107,6 +110,7 @@ def build_conversation_graph(checkpointer=None):
     graph.add_edge("planning_placeholder", END)
     graph.add_edge("handle_general_query", END)
     graph.add_edge("handle_update_event", END)
+    graph.add_edge("hand_to_manage", END)
     graph.add_edge("handle_manage_sessions", END)
     graph.add_edge("handle_max_iterations", END)
 

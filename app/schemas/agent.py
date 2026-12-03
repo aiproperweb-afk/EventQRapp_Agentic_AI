@@ -39,7 +39,7 @@ class AgentReply(BaseModel):
     status: Literal[
         "needs_input", "awaiting_approval", "approved", "rejected", "planning_failed", "general_query_handled", "update_event_deferred",
         "manage_sessions_deferred", "max_iterations_reached", "not_permitted", "in_progress", "execution_paused", "completed",
-        "completed_with_differences", "execution_stopped",
+        "completed_with_differences", "execution_stopped", "task_done",
     ]
     reply: str
     intent: str | None = None

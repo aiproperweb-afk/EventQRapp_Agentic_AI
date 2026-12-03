@@ -36,6 +36,7 @@ from app.graph.conversation.questions import (
     summary,
 )
 from app.graph.conversation.session_names import suggest_names
+from app.graph.manage.understand import understand
 from app.graph.planning.validation import STILL_NEEDED, session_slots
 from app.graph.state import ChatState, EventAgentState
 from app.prompts.extraction import (
@@ -65,10 +66,11 @@ MODEL_ATTEMPTS = 2
 # a run that ended in one of these has finished: the next request on the thread starts a new set of requirements
 FINISHED_STATUSES = (
     "ready_for_planning", "plan_ready", "approved", "rejected", "planning_failed", "max_iterations_reached", "completed",
-    "completed_with_differences", "execution_stopped",
+    "completed_with_differences", "execution_stopped", "task_done",
 )
 # the status of a thread whose last turn stopped before a plan came out
 UNFINISHED = "unfinished"
+_FINISH_FIRST = "Let us finish this event first. After that, ask me again and I will do it."
 UNCLEAR_REPLY = "I could not tell which question that answers. Please answer each question below."
 # typed answers to these are names and texts, which may mention anything
 _FREE_TEXT = frozenset({"title", "location", "host_name", "food_options", "sessions", "sessions_confirm", "description", "description_confirm"})
@@ -154,6 +156,8 @@ def load_thread(state: EventAgentState) -> dict[str, Any]:
         "planning_error": None,
         "execution": {},
         "event_id": None,
+        "manage": None,
+        "focus_event_id": state.get("event_id") or state.get("focus_event_id"),
         "node_trace": ["load_thread"],
     }
     if state.get("user_request"):
@@ -201,6 +205,12 @@ def check_policy(state: EventAgentState) -> dict[str, Any]:
             refused += topics
             del answers[question["id"]]
 
+    # while an event is being made, tasks on other events wait (a change of a detail is read as usual)
+    task = understand(text) if answering else None
+    if task and task["action"] != "edit_event" and REQUEST_LIKE.search(text):
+        update["notice"] = _FINISH_FIRST
+        update["user_request"] = text = ""
+
     found = screen(text)
     # a message that is plainly the one text asked for ("Password Security Workshop") is that text, not a request
     names_something = answering and len(pending) == 1 and pending[0]["id"] in _FREE_TEXT and not REQUEST_LIKE.search(text)
@@ -216,7 +226,7 @@ def check_policy(state: EventAgentState) -> dict[str, Any]:
         only = not text and not answers
     else:
         # at the start, what is left has to be a request to create an event
-        only = _classify_intent_heuristic(text) != IntentCategory.CREATE_EVENT
+        only = _classify_intent_heuristic(text) != IntentCategory.CREATE_EVENT and not understand(text)
     update.update(notice=refusals(keys, language_of(text, *answers.values(), state.get('user_request') or '')), restricted=keys, restricted_only=only, answers=answers)
     if only and not answering:
         update.pop("user_request", None)
@@ -236,6 +246,9 @@ def detect_intent(state: EventAgentState) -> dict[str, Any]:
     if state.get("status") == UNFINISHED:  # an event is already being made
         return {"intent": IntentCategory.CREATE_EVENT.value, "node_trace": ["detect_intent"]}
     user_text = _latest_user_text(state)
+    # a task on an existing event is recognised by rule, so the people it names never reach the model
+    if task := understand(user_text):
+        return {"intent": IntentCategory.UPDATE_EVENT.value, "manage": {**task, "text": user_text, "step": "work"}, "node_trace": ["detect_intent"]}
     detected: str | None = None
     for _ in range(MODEL_ATTEMPTS):
         try:
@@ -554,6 +567,11 @@ def handle_update_event(state: EventAgentState) -> dict[str, Any]:
 def handle_manage_sessions(state: EventAgentState) -> dict[str, Any]:
     """Placeholder node for MANAGE_SESSIONS intent."""
     return {"status": "manage_sessions_deferred", "node_trace": ["handle_manage_sessions"]}
+
+
+def hand_to_manage(state: EventAgentState) -> dict[str, Any]:
+    """Boundary of the conversation subgraph: the root graph carries out the task on an existing event."""
+    return {"status": "manage_requested", "node_trace": ["hand_to_manage"]}
 
 
 def planning_placeholder(state: EventAgentState) -> dict[str, Any]:

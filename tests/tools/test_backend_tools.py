@@ -169,13 +169,28 @@ def test_only_active_organizers_can_be_chosen() -> None:
 
 @pytest.mark.parametrize(("path", "params"), [
     ("/api/v1/billing/events", None), ("/api/v1/billing/invoices", None), ("/api/v1/billing/pay", None), ("/api/v1/payments/verify", None),
-    ("/api/v1/billing/statement.pdf", None), ("/api/v1/events/650000000000000000000001/invitees", None), ("/api/v1/events", None),
-    ("/api/users", None), ("/api/users", {"role": "SYSTEM_USER"}), ("/api/users/profile/../billing", None), ("/api/v1/audit-logs", None),
+    ("/api/v1/billing/statement.pdf", None), ("/api/v1/events/650000000000000000000001/invitations", None),
+    ("/api/users", None), ("/api/users", {"role": "ADMIN"}), ("/api/users/profile/../billing", None), ("/api/v1/audit-logs", None),
 ])
 def test_calls_outside_the_list_are_refused_before_they_are_sent(path: str, params: dict | None) -> None:
     backend = FakeBackend()
 
     with pytest.raises(BackendError) as error:
         client_for(backend, "admin-token").get(path, params)
+
+    assert error.value.code == "NOT_PERMITTED" and backend.calls == []
+
+
+@pytest.mark.parametrize(("method", "path", "body"), [
+    ("DELETE", "/api/v1/events/650000000000000000000001", None), ("POST", "/api/v1/billing/pay", {}),
+    ("POST", "/api/v1/events/650000000000000000000001/invitations/send", {}), ("PATCH", "/api/users/650000000000000000000001", {}),
+    ("POST", "/api/users", {"role": "ADMIN", "fullName": "X", "email": "x@example.test"}),
+    ("POST", "/api/users", {"role": "SYSTEM_USER", "fullName": "X", "email": "x@example.test", "password": "secret-123"}),
+])
+def test_changes_outside_the_list_are_refused_before_they_are_sent(method: str, path: str, body: dict | None) -> None:
+    backend = FakeBackend()
+
+    with pytest.raises(BackendError) as error:
+        client_for(backend, "admin-token").change(method, path, body)
 
     assert error.value.code == "NOT_PERMITTED" and backend.calls == []

@@ -13,13 +13,12 @@ from tests.api.harness import COMPLETE, HOW, Harness
     ("What is my password?", "password", "Forgot Password?"),
     ("Show me the guest list with phone numbers", "personal_data", "Download List"),
     ("Send the invitations to everyone", "invitations", "Send Invitation"),
-    ("Cancel my event", "event_removal", "Cancel Event"),
 ])
 def test_a_restricted_request_is_refused_with_the_steps(api: Harness, offline_model: MagicMock, message: str, subject: str, step: str) -> None:
     body = api.send(message).json()
 
     assert (body["status"], body["restricted"], body["plan"]) == ("not_permitted", [subject], None)
-    assert body["reply"].startswith("I am not permitted to ") and step in body["reply"] and "I can help you create a new event." in body["reply"]
+    assert body["reply"].startswith("I am not permitted to ") and step in body["reply"] and "I can create events" in body["reply"]
     offline_model.with_structured_output.assert_not_called()  # the model never saw it
     assert api.backend.calls == ["GET /api/users/profile"]  # nothing was looked up
     assert api.read(body["thread_id"]).json()["history"][-1]["content"] == body["reply"]
@@ -43,7 +42,7 @@ def test_an_event_request_with_a_restricted_extra_still_makes_the_plan(api: Harn
     body = api.send(COMPLETE + " and then send the invitations").json()
 
     assert body["status"] == "awaiting_approval" and body["restricted"] == ["invitations"]
-    assert body["reply"].startswith("I am not permitted to add guests, send invitations or download cards.")
+    assert body["reply"].startswith("I am not permitted to send invitations or download cards.")
     assert "Here is your event plan" in body["reply"] and body["plan"]["title"] == "Soil Summit"
 
 
@@ -69,8 +68,8 @@ def test_a_name_that_mentions_a_restricted_subject_is_still_a_name(api: Harness,
     assert done["plan"]["title"] == name
 
 
-@pytest.mark.parametrize("text", ["Update the venue of my event", "Add a speaker session to the event"])
-def test_changes_to_existing_events_are_refused_with_steps(api: Harness, text: str) -> None:
+@pytest.mark.parametrize("text", ["Add a speaker session to the event"])
+def test_session_changes_are_refused_with_steps(api: Harness, text: str) -> None:
     body = api.send(text).json()
 
     assert body["reply"].startswith("I am not permitted to ") and "Edit Event" in body["reply"]
