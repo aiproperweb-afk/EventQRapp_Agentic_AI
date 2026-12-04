@@ -20,6 +20,12 @@ logger = logging.getLogger("app.transcribe")
 
 _ALLOWED_ROLES = ("ADMIN", "ORGANIZER")
 _PCM_MIME = "audio/pcm;rate=16000"
+_TRANSCRIBE_INSTRUCTION = (
+    "You are a verbatim multilingual speech-to-text transcriber for Indian users speaking English, Hindi, and Bengali (including Hinglish and Banglish). "
+    "Transcribe exactly what is spoken in the original language and script: use Devanagari for Hindi speech, Bengali script for Bengali speech, and Latin script for English words, names, alphanumeric codes (e.g. G7, AG4), email addresses, and numbers. "
+    "Never write Bengali speech in Devanagari/Hindi script, and never write Hindi speech in Bengali script. "
+    "Output only the spoken words verbatim without commentary, translation, or answers."
+)
 
 
 def _allowed_origin(origin: str | None) -> bool:
@@ -88,7 +94,10 @@ async def live_transcribe(
     await websocket.accept()
 
     client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
-    config = types.LiveConnectConfig(response_modalities=["TEXT"])
+    config = types.LiveConnectConfig(
+        response_modalities=["TEXT"],
+        system_instruction=types.Content(parts=[types.Part.from_text(text=_TRANSCRIBE_INSTRUCTION)]),
+    )
 
     try:
         async with client.aio.live.connect(model=settings.transcribe_model, config=config) as session:

@@ -58,6 +58,7 @@ from app.services.llm import get_chat_model
 from app.services.platform import current_platform
 from app.services.policy import refusals, screen
 from app.services.policy_indic import language_of
+from app.utils.indic import has_indic, normalize_indic
 from app.utils.stop import STOP, STOPPED
 
 # a conversation ends when this many rounds in a row add nothing, or after this many rounds in all
@@ -95,6 +96,12 @@ def _latest_user_text(state: EventAgentState) -> str:
     return ""
 
 
+_INDIC_EVENT_RE = re.compile(r"(?:इवेंट|कार्यक्रम|सम्मेलन|शादी|পার্টি|ইভেন্ট|অনুষ্ঠান|কনফারেন্স|সম্মেলন|বিয়ে|সেমিনার|ওয়ার্কশপ|वर्कशॉप)")
+_INDIC_CREATE_RE = re.compile(r"(?:बना|आयोजित|रखना|करना|করতে|বানা|আয়োজন|তৈরি|banan[ao]|banabo|korte|karna|chahiye|chai)\b", re.IGNORECASE)
+_INDIC_UPDATE_RE = re.compile(r"(?:बदल|अपडेट|रद्द|स्थगित|টাল|বদল|আপডেট|বাতিল|cancel|badl[ao]|bodl)", re.IGNORECASE)
+_INDIC_SESSION_RE = re.compile(r"(?:सेशन|स्पीकर|सत्र|সেশন|স্পিকার)", re.IGNORECASE)
+
+
 def _classify_intent_heuristic(text: str) -> IntentCategory:
     """Rule-based classifier used when the model fails."""
     lower = text.lower().strip()
@@ -110,12 +117,16 @@ def _classify_intent_heuristic(text: str) -> IntentCategory:
         return IntentCategory.CREATE_EVENT
     if re.search(r"\b(?:update|modify|edit|change|move|reschedule|postpone|cancel)\b", lower) and re.search(rf"\b(?:date|venue|details|time)\b|\b{nouns}", lower):
         return IntentCategory.UPDATE_EVENT
+    if (_INDIC_EVENT_RE.search(text) or re.search(rf"\b{nouns}", lower)) and _INDIC_UPDATE_RE.search(text):
+        return IntentCategory.UPDATE_EVENT
+    if (_INDIC_EVENT_RE.search(text) or re.search(rf"\b{nouns}", lower)) and _INDIC_CREATE_RE.search(text):
+        return IntentCategory.CREATE_EVENT
     describes = not asks and bool(re.search(rf"\b{nouns}", lower)) and not re.search(r"\b(?:add|remove|manage|assign)\b", lower)
     details = read_by_rules(text) if describes else None
     # "Tech conference in Kolkata, 20 November, 300 people, 3 sessions": an event described with its date or size
     if details and (details.date or details.expected_guests):
         return IntentCategory.CREATE_EVENT
-    if re.search(session_words, lower):
+    if re.search(session_words, lower) or _INDIC_SESSION_RE.search(text):
         return IntentCategory.MANAGE_SESSIONS
     if describes and re.search(r"\b(?:need|want|would like|new)\b", lower):
         return IntentCategory.CREATE_EVENT
@@ -354,6 +365,8 @@ def extract_requirements(state: EventAgentState) -> dict[str, Any]:
     Requirements accumulate across turns, and a failing model cannot loop: it is tried twice, then the rules are used.
     """
     user_text = _latest_user_text(state)
+    rule_text = normalize_indic(user_text)
+    indic = has_indic(user_text)
     asked = [q["id"] for q in state.get("pending_questions") or []] if state.get("missing_fields") else []
 
     try:
@@ -363,6 +376,7 @@ def extract_requirements(state: EventAgentState) -> dict[str, Any]:
 
     errors: list[str] = []
     suggested = EventRequirements()
+    raw_suggested = EventRequirements()
     prompt = [SystemMessage(content=REQUIREMENTS_EXTRACTION_SYSTEM_PROMPT)]
     if asked:
         prompt.append(SystemMessage(content=QUESTION_CONTEXT.format(fields=", ".join(asked))))
@@ -373,7 +387,8 @@ def extract_requirements(state: EventAgentState) -> dict[str, Any]:
             result = structured.invoke(prompt)
             if not isinstance(result, EventRequirements):
                 result = EventRequirements.model_validate(result)
-            suggested = ground(result, user_text)
+            raw_suggested = result
+            suggested = ground(result, rule_text)
             break
         except Exception as exc:  # noqa: BLE001 - recorded, repaired once, then the rules take over
             errors.append(f"Structured extraction error: {type(exc).__name__}: {str(exc)[:200]}")
@@ -381,11 +396,17 @@ def extract_requirements(state: EventAgentState) -> dict[str, Any]:
                 prompt.append(HumanMessage(content=REPAIR_MESSAGE.format(error=type(exc).__name__)))
 
     # besides what the rules read, grounded model extractions fill asked fields and clean up greedy regex spans
-    lower_no_title = without_title(user_text).lower()
-    lower_text = user_text.lower()
+    lower_no_title = without_title(rule_text).lower()
+    lower_text = rule_text.lower()
     written_type = suggested.category if suggested.category and suggested.category.lower() in lower_no_title else None
     written_sub = suggested.subcategory if suggested.subcategory and suggested.subcategory.lower() in lower_text else None
     checked: dict[str, Any] = {"category": written_type, "subcategory": written_sub, "contact_number": suggested.contact_number}
+    if indic:
+        # Cross-script Hindi/Bengali input cannot be matched by ASCII substring in ground()
+        for field in ("title", "category", "subcategory", "location", "host_name", "invitation_type"):
+            val = getattr(raw_suggested, field, None)
+            if val and not checked.get(field):
+                checked[field] = val
     if "host_name" in asked and suggested.host_name:
         checked["host_name"] = suggested.host_name
     if "location" in asked and suggested.location:
@@ -397,7 +418,7 @@ def extract_requirements(state: EventAgentState) -> dict[str, Any]:
     if ("session_choice" in asked or "sessions" in asked) and suggested.session_choice:
         checked["session_choice"] = suggested.session_choice
 
-    ruled = read_by_rules(user_text)
+    ruled = read_by_rules(rule_text)
     # Prefer cleaner model-grounded title/location when greedy regex captured a long trailing clause
     if suggested.title and ruled.title and suggested.title.lower() in ruled.title.lower() and len(suggested.title) < len(ruled.title):
         ruled = ruled.model_copy(update={"title": suggested.title})
@@ -405,13 +426,13 @@ def extract_requirements(state: EventAgentState) -> dict[str, Any]:
         ruled = ruled.model_copy(update={"location": suggested.location})
 
     stated = fill_gaps(ruled, EventRequirements.model_validate({k: v for k, v in checked.items() if v}))
-    found = read_direct_answer(user_text, asked, read_session_reply(user_text, asked, stated))
+    found = read_direct_answer(rule_text, asked, read_session_reply(rule_text, asked, stated))
     accumulated = existing.merge_with(found).model_dump()
 
     candidates = dict(state.get("candidates") or {})
     for name in found.model_dump(exclude_unset=True):
         candidates.pop(name, None)
-    for name, offered in candidates_from(suggested, user_text, _today()).items():
+    for name, offered in candidates_from(suggested, rule_text, _today()).items():
         if name in ("date", "start_time", "end_time", "rsvp_last_date"):
             # a new, unclear date or time replaces the earlier one: it is asked about
             if getattr(found, name) is None:
