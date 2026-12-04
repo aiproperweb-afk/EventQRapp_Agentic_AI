@@ -16,6 +16,7 @@ langchain-ollama>=1.1.0,<2.0
 
 # Production LLM provider: Google AI (Gemini), used when AGENT_LLM_PROVIDER=google
 langchain-google-genai>=4.4,<5.0
+google-genai>=2.33.0
 
 # 4. Persistent LangGraph state in MongoDB
 langgraph-checkpoint-mongodb>=0.5.0,<0.6.0
