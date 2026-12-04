@@ -28,6 +28,7 @@ from app.graph.conversation.grounding import (
     read_session_reply,
     without_title,
 )
+from app.graph.conversation.general_rag import answer_general_query
 from app.graph.conversation.platform_match import match_platform_details
 from app.graph.conversation.questions import (
     build_questions,
@@ -159,6 +160,7 @@ def load_thread(state: EventAgentState) -> dict[str, Any]:
         "execution": {},
         "event_id": None,
         "manage": None,
+        "general_reply": None,
         "focus_event_id": state.get("event_id") or state.get("focus_event_id"),
         "node_trace": ["load_thread"],
     }
@@ -565,8 +567,13 @@ def ask_user(state: EventAgentState) -> dict[str, Any]:
 # Non-create Intent Handlers & Planning Boundary
 # -------------------------------------------------------------------------
 def handle_general_query(state: EventAgentState) -> dict[str, Any]:
-    """Handle general query intent."""
-    return {"status": "general_query_handled", "node_trace": ["handle_general_query"]}
+    """Handle general query intent with EventQRApp RAG context and the configured LLM."""
+    reply_text: str | None = None
+    try:
+        reply_text = answer_general_query(state, current_platform(), get_chat_model())
+    except Exception:
+        reply_text = None
+    return {"status": "general_query_handled", "general_reply": reply_text, "node_trace": ["handle_general_query"]}
 
 
 def handle_update_event(state: EventAgentState) -> dict[str, Any]:

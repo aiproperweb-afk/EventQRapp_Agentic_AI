@@ -67,9 +67,11 @@ def build_reply(thread_id: str, state: dict[str, Any]) -> AgentReply:
         text = "\n\n".join(filter(None, (notice, (state.get("manage") or {}).get("message"))))
     elif status == "not_permitted":
         text = f"{notice}\n\n{_ONLY}"
+    elif status == "general_query_handled":
+        text = state.get("general_reply") or _TEXT["general_query_handled"]
     else:
         text = _TEXT[status].format(revision=approval.get("revision")) if status == "approved" else _TEXT[status]
-        if notice and status != "general_query_handled":
+        if notice:
             text = f"{notice}\n\n{text}"
     if state.get("privacy_notice"):
         text = f"{state['privacy_notice']}\n\n{text}"
