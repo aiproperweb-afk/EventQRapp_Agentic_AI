@@ -532,8 +532,9 @@ def ask_user(state: EventAgentState) -> dict[str, Any]:
     """Interrupt to ask the pending questions; the run resumes with a typed message, answers by question id, or both."""
     questions = state.get("pending_questions") or []
     known = state.get("collected") or {}
+    missing_fields = state.get("missing_fields") or []
     lead = UNCLEAR_REPLY if state.get("unclear_reply") else ""
-    question = render([Question.model_validate(q) for q in questions], known, lead)
+    question = render([Question.model_validate(q) for q in questions], known, lead, total_missing=len(missing_fields))
     notice = state.get("notice") or ""
     if notice:
         question = f"{notice}\n\nTo continue with your event:\n{question}"

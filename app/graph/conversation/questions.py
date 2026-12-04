@@ -220,13 +220,23 @@ def summary(requirements: dict[str, Any], unusable: tuple[str, ...] | list[str] 
     return known
 
 
-def render(questions: list[Question], known: dict[str, str], lead: str = "") -> str:
+def render(questions: list[Question], known: dict[str, str], lead: str = "", total_missing: int | None = None) -> str:
     """The questions as text, for a screen or log that shows no buttons."""
-    intro = lead or (
-        "Got it — just a few more details to finish setting up your event:"
-        if known
-        else "Happy to help you set this up! Could you share a few quick details?"
-    )
+    remaining_count = total_missing if total_missing is not None else len(questions)
+    done_count = len(known)
+    total_count = done_count + remaining_count
+    pct = round((done_count / total_count) * 100) if total_count > 0 else 0
+    asking = ", ".join(q.header for q in questions[:4])
+
+    if lead:
+        intro = lead
+    elif done_count == 0:
+        intro = f"Happy to help you set this up! To get started, please share **{asking}** below."
+    else:
+        recent = ", ".join(f"**{k}**" for k in list(known.keys())[-3:])
+        more = f" ({remaining_count} field{'s' if remaining_count != 1 else ''} remaining)" if remaining_count > len(questions) else ""
+        intro = f"Got it — I've saved {recent} (**{pct}% complete**). Next, I need **{asking}**{more}:"
+
     parts = [intro]
     if known:
         parts.append("So far I have:\n" + "\n".join(f"- {label}: {value}" for label, value in known.items()))
