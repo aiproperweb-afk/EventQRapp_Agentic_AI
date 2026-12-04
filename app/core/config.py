@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     production_llm_api_key: SecretStr | None = None
     transcribe_model: str = "gemini-3.5-transcribe-live"
 
+    # ElevenLabs Text-to-Speech (optional; used for text-to-voice and voice-to-voice replies)
+    elevenlabs_api_key: SecretStr | None = None
+    elevenlabs_voice_id: str = "21m00Tcm4TlvDq8ikWAM"
+    elevenlabs_model_id: str = "eleven_flash_v2_5"
+
     # Existing LGPSM Node.js backend
     lgpsm_backend_base_url: AnyHttpUrl = (
         "https://lgpsm-backend-vzuz.onrender.com"
