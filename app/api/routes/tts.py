@@ -67,6 +67,12 @@ async def synthesize_speech(
         raise HTTPException(429, "Voice service rate limit reached. Please wait a moment.")
     if resp.status_code >= 400:
         logger.warning("elevenlabs_status_%s: %s", resp.status_code, resp.text[:200])
-        raise HTTPException(502, "Voice generation failed. Please try again.")
+        detail = None
+        try:
+            body_json = resp.json()
+            detail = (body_json.get("detail") or {}).get("message") if isinstance(body_json.get("detail"), dict) else body_json.get("detail")
+        except Exception:
+            pass
+        raise HTTPException(502, detail or f"Voice generation failed (HTTP {resp.status_code}).")
 
     return Response(content=resp.content, media_type="audio/mpeg")
