@@ -230,6 +230,8 @@ def render(questions: list[Question], known: dict[str, str], lead: str = "", tot
 
     if lead:
         intro = lead
+    elif len(questions) == 1 and questions[0].id == "organizer":
+        intro = "First, let's pick the **Organizer** for this event (we'll complete the remaining details right after)."
     elif done_count == 0:
         intro = f"Happy to help you set this up! To get started, please share **{asking}** below."
     else:

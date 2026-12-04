@@ -380,10 +380,31 @@ def extract_requirements(state: EventAgentState) -> dict[str, Any]:
             if attempt + 1 < MODEL_ATTEMPTS:
                 prompt.append(HumanMessage(content=REPAIR_MESSAGE.format(error=type(exc).__name__)))
 
-    # besides what the rules read, a type or a number the model found counts when those very words and digits were written
-    written_type = suggested.category if suggested.category and suggested.category.lower() in without_title(user_text).lower() else None
-    checked = {"category": written_type, "contact_number": suggested.contact_number}
-    stated = fill_gaps(read_by_rules(user_text), EventRequirements.model_validate({k: v for k, v in checked.items() if v}))
+    # besides what the rules read, grounded model extractions fill asked fields and clean up greedy regex spans
+    lower_no_title = without_title(user_text).lower()
+    lower_text = user_text.lower()
+    written_type = suggested.category if suggested.category and suggested.category.lower() in lower_no_title else None
+    written_sub = suggested.subcategory if suggested.subcategory and suggested.subcategory.lower() in lower_text else None
+    checked: dict[str, Any] = {"category": written_type, "subcategory": written_sub, "contact_number": suggested.contact_number}
+    if "host_name" in asked and suggested.host_name:
+        checked["host_name"] = suggested.host_name
+    if "location" in asked and suggested.location:
+        checked["location"] = suggested.location
+    if "title" in asked and suggested.title:
+        checked["title"] = suggested.title
+    if "invitation_type" in asked and suggested.invitation_type:
+        checked["invitation_type"] = suggested.invitation_type
+    if ("session_choice" in asked or "sessions" in asked) and suggested.session_choice:
+        checked["session_choice"] = suggested.session_choice
+
+    ruled = read_by_rules(user_text)
+    # Prefer cleaner model-grounded title/location when greedy regex captured a long trailing clause
+    if suggested.title and ruled.title and suggested.title.lower() in ruled.title.lower() and len(suggested.title) < len(ruled.title):
+        ruled = ruled.model_copy(update={"title": suggested.title})
+    if suggested.location and ruled.location and suggested.location.lower() in ruled.location.lower() and len(suggested.location) < len(ruled.location):
+        ruled = ruled.model_copy(update={"location": suggested.location})
+
+    stated = fill_gaps(ruled, EventRequirements.model_validate({k: v for k, v in checked.items() if v}))
     found = read_direct_answer(user_text, asked, read_session_reply(user_text, asked, stated))
     accumulated = existing.merge_with(found).model_dump()
 
