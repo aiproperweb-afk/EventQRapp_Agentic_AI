@@ -10,9 +10,12 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.types import interrupt
 
 from app.core.config import get_settings
+from pydantic import BaseModel, Field
+
 from app.graph.conversation.answers import (
     bare_value_questions,
     is_whole_answer,
+    match_answers_in_text,
     match_option,
     read_answer,
 )
@@ -58,7 +61,7 @@ from app.services.llm import get_chat_model
 from app.services.platform import current_platform
 from app.services.policy import refusals, screen
 from app.services.policy_indic import language_of
-from app.utils.indic import has_indic, normalize_indic
+from app.utils.indic import has_indic, naturalize_text, normalize_indic
 from app.utils.stop import STOP, STOPPED
 
 # a conversation ends when this many rounds in a row add nothing, or after this many rounds in all
@@ -298,8 +301,39 @@ def _today():
     return datetime.now(ZoneInfo(get_settings().default_time_zone)).date()
 
 
+class _PendingAnswersOutput(BaseModel):
+    answers: dict[str, str] = Field(default_factory=dict)
+
+
+def _extract_pending_answers_llm(open_questions: list[dict[str, Any]], message: str) -> dict[str, str]:
+    """Use the LLM to map a natural spoken/typed reply onto open pending questions."""
+    if not open_questions or not message.strip():
+        return {}
+    lines: list[str] = []
+    for q in open_questions:
+        opts = ", ".join(f"{o['label']} (value={o['value']})" for o in (q.get("options") or []))
+        lines.append(f"- id={q['id']} | header={q.get('header', '')} | question={q.get('text', '')}" + (f" | options=[{opts}]" if opts else ""))
+    prompt = (
+        "You are a multilingual NLP normalizer for an event assistant.\n"
+        "The user may reply in plain English, Hindi (Devanagari or Hinglish), or Bengali (Bengali script or Banglish), including voice-to-text transcripts with colloquial phrasing or number words.\n"
+        "Map the user's message onto any of the open questions below that they clearly answered.\n"
+        "Return JSON {\"answers\": {\"<question_id>\": \"<chosen option value or extracted answer>\"}}.\n"
+        "Use the option's exact `value` when an option matches (e.g. 'Business & Corporate', 'SUGGEST', 'NONE', 'SKIP', 'DIGITAL', 'yes', 'no').\n"
+        "For times, return 24h HH:MM or standard time (e.g. '21:00' or '9:00 PM'). Omit any question not answered.\n\n"
+        "Open questions:\n" + "\n".join(lines)
+    )
+    try:
+        structured = get_chat_model().with_structured_output(_PendingAnswersOutput)
+        result = structured.invoke([SystemMessage(content=prompt), HumanMessage(content=message)])
+        parsed = result if isinstance(result, _PendingAnswersOutput) else _PendingAnswersOutput.model_validate(result)
+        valid_ids = {q["id"] for q in open_questions}
+        return {k: str(v).strip() for k, v in parsed.answers.items() if k in valid_ids and str(v).strip()}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def apply_answers(state: EventAgentState) -> dict[str, Any]:
-    """Take the answers to the pending questions, by rule. A typed message that is plainly one question's answer counts as it."""
+    """Take the answers to the pending questions, by rule and semantic matching."""
     pending = state.get("pending_questions") or []
     answers = dict(state.get("answers") or {})
     message = (state.get("user_request") or "").strip()
@@ -323,6 +357,16 @@ def apply_answers(state: EventAgentState) -> dict[str, Any]:
                 answers[question["id"]], message = message, ""
         elif len(named) == 1:
             answers[named[0]["id"]], message = message, ""
+
+        if message:
+            natural_msg = naturalize_text(message)
+            rule_matched = match_answers_in_text(pending, natural_msg, answers)
+            answers.update(rule_matched)
+            still_open = [q for q in pending if q["id"] not in answers]
+            if still_open and (len(still_open) > 1 or len(message.split()) >= 2):
+                answers.update(_extract_pending_answers_llm(still_open, message))
+            if any(q["id"] in answers for q in pending) and all(q["id"] in answers for q in pending):
+                message = ""
 
     requirements = dict(state.get("requirements") or {})
     candidates = dict(state.get("candidates") or {})
@@ -442,7 +486,7 @@ def extract_requirements(state: EventAgentState) -> dict[str, Any]:
             candidates[name] = offered
 
     accumulated = EventRequirements.model_validate(accumulated).model_dump()
-    nothing_new = bool(asked) and accumulated == existing.model_dump() and candidates == (state.get("candidates") or {})
+    nothing_new = bool(asked) and bool(user_text.strip()) and accumulated == existing.model_dump() and candidates == (state.get("candidates") or {})
     return {
         "requirements": accumulated,
         "candidates": candidates,

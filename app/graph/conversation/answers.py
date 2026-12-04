@@ -37,7 +37,7 @@ _NO_SESSIONS: dict[str, Any] = {
 
 
 def _plain(text: str) -> str:
-    return " ".join((text or "").casefold().split()).strip(" .!\"'")
+    return " ".join((text or "").casefold().replace("&", " and ").split()).strip(" .!\"'")
 
 
 def match_option(question: dict[str, Any], text: str, by_number: bool = True) -> str | None:
@@ -50,6 +50,64 @@ def match_option(question: dict[str, Any], text: str, by_number: bool = True) ->
     if by_number and question.get("type") == "choice" and wanted.isdigit() and 1 <= int(wanted) <= len(options):
         return options[int(wanted) - 1]["value"]
     return None
+
+
+_GENERIC_OPTION_LABELS = {"skip", "yes", "no", "none", "both", "use", "use this", "use these", "use it"}
+
+
+def match_answers_in_text(pending: list[dict[str, Any]], text: str, already: dict[str, str]) -> dict[str, str]:
+    """Match a multi-part spoken or typed reply against multiple pending questions by rule."""
+    plain = _plain(text)
+    if not plain or not pending:
+        return {}
+    found: dict[str, str] = {}
+    open_ids = {q["id"] for q in pending if q["id"] not in already}
+
+    for q in pending:
+        qid = q["id"]
+        if qid not in open_ids:
+            continue
+        # Match non-generic option labels/values anywhere inside the spoken/typed text
+        options = sorted(q.get("options") or [], key=lambda o: len(_plain(o.get("label", ""))), reverse=True)
+        for opt in options:
+            label = _plain(opt.get("label", ""))
+            if not label or label in _GENERIC_OPTION_LABELS:
+                continue
+            if re.search(rf"(?<!\w){re.escape(label)}(?!\w)", plain):
+                found[qid] = opt["value"]
+                break
+
+    if "description" in open_ids and "description" not in found:
+        if re.search(r"\b(?:suggest(?:\s+one|\s+a\s+description|\s+for\s+me)?|description\s+suggest|auto[- ]?generate(?:\s+description)?)\b", plain):
+            found["description"] = "SUGGEST"
+        elif re.search(r"\b(?:no\s+description|skip\s+description|description\s+(?:skip|none)|without\s+(?:a\s+)?description)\b", plain):
+            found["description"] = "NONE"
+
+    if "expected_guests" in open_ids and "expected_guests" not in found:
+        if re.search(r"\b(?:skip\s+(?:the\s+)?guests?|guests?\s+skip|no\s+guests?|skip\s+guest\s+count)\b", plain):
+            found["expected_guests"] = "SKIP"
+        elif guest_m := re.search(r"\b(\d{1,6})\s*(?:guests?|people|persons?|attendees?)\b", plain):
+            found["expected_guests"] = guest_m.group(1)
+
+    if "end_time" in open_ids and "end_time" not in found:
+        end_m = re.search(r"\b(?:end(?:s|ing)?(?:\s+time)?(?:\s+is|\s+at)?\s*:?\s*)(\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)|noon)\b", plain)
+        if not end_m:
+            end_m = re.search(r"\b(\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)|noon)\s+(?:end(?:s|ing)?)\b", plain)
+        if end_m:
+            times = read_times(end_m.group(1))
+            if times.start:
+                found["end_time"] = f"{times.start:%H:%M}"
+
+    if "start_time" in open_ids and "start_time" not in found:
+        start_m = re.search(r"\b(?:start(?:s|ing)?(?:\s+time)?(?:\s+is|\s+at)?\s*:?\s*)(\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)|noon)\b", plain)
+        if not start_m:
+            start_m = re.search(r"\b(\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)|noon)\s+(?:start(?:s|ing)?)\b", plain)
+        if start_m:
+            times = read_times(start_m.group(1))
+            if times.start:
+                found["start_time"] = f"{times.start:%H:%M}"
+
+    return found
 
 
 def is_whole_answer(name: str, text: str) -> bool:

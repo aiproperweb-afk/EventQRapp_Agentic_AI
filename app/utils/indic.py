@@ -23,12 +23,14 @@ _INDIC_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?:आने वाला कल|আগামীকাল)"), " tomorrow "),
     (re.compile(r"(?:आज|আজকে|আজ)"), " today "),
     # Time of day + hour patterns: "सुबह 10 बजे" / "সকাল 10টা" -> "10 am"
-    (re.compile(r"(?:सुबह|सवेरे|प्रातः|সকাল|ভোর)\s*(\d{1,2}(?::\d{2})?)\s*(?:बजे|টা|টায়)?"), r" \1 am "),
-    (re.compile(r"(?:दोपहर|अपराह्न|দুপুর)\s*(\d{1,2}(?::\d{2})?)\s*(?:बजे|টা|টায়)?"), r" \1 pm "),
-    (re.compile(r"(?:शाम|संध्या|रात|रात्रि|বিকাল|বিকেল|সন্ধ্যা|সন্ধে|রাত)\s*(\d{1,2}(?::\d{2})?)\s*(?:बजे|টা|টায়)?"), r" \1 pm "),
-    (re.compile(r"(\d{1,2}(?::\d{2})?)\s*(?:बजे|টা|টায়)"), r" \1 "),
+    (re.compile(r"(?:सुबह|सवेरे|प्रातः|সকাল|ভোর)\s*(\d{1,2}(?::\d{2})?)\s*(?:बजे|টায়|টা)?"), r" \1 am "),
+    (re.compile(r"(?:दोपहर|अपराह्न|দুপুর)\s*(\d{1,2}(?::\d{2})?)\s*(?:बजे|টায়|টা)?"), r" \1 pm "),
+    (re.compile(r"(?:शाम|संध्या|रात|रात्रि|বিকাল|বিকেল|সন্ধ্যা|সন্ধে|রাত)\s*(\d{1,2}(?::\d{2})?)\s*(?:बजे|টায়|টা)?"), r" \1 pm "),
+    (re.compile(r"(\d{1,2}(?::\d{2})?)\s*(?:बजे|টায়|টা)"), r" \1 "),
     (re.compile(r"\s+(?:থেকে|से)\s+"), " to "),
     (re.compile(r"\s+(?:পর্যন্ত|तक)\b"), " "),
+    # Multi-word category phrases before single-word event terms
+    (re.compile(r"(?:बिज़नेस\s*(?:एंड|और)\s*कॉर्पोरेट|বিজনেস\s*(?:অ্যান্ড|এবং|ও)\s*কর্পোরেট)"), " business and corporate "),
     # Common event terms & invitation types
     (re.compile(r"(?:डिजिटल|ডিজিটাল)"), " digital "),
     (re.compile(r"(?:निमंत्रण|आमंत्रण|নিমন্ত্রণ|আমন্ত্রণ)"), " invitation "),
@@ -57,7 +59,36 @@ _INDIC_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?:चेन्नई|চেন্নাই)"), " Chennai "),
     (re.compile(r"(?:हैदराबाद\s*में|হায়দ্রাবাদে|হায়দরাবাদে)"), " in Hyderabad "),
     (re.compile(r"(?:हैदराबाद|হায়দ্রাবাদ|হায়দরাবাদ)"), " Hyderabad "),
+    # Conversational answer cues (Hindi & Bengali)
+    (re.compile(r"(?:हाँ|जी हाँ|হ্যাঁ|জি হ্যাঁ)"), " yes "),
+    (re.compile(r"(?:नहीं|ना|না)"), " no "),
+    (re.compile(r"(?:छोड़\s*दो|स्किप\s*करो|स्किप|বাদ\s*দাও|স্কিপ\s*করো|স্কিপ)"), " skip "),
+    (re.compile(r"(?:सजेस्ट\s*(?:कर\s*दो|करो)?|सुझाव\s*दो|সাজেস্ট\s*(?:করো|করুন)?|সুপারিশ\s*করো)"), " suggest "),
+    (re.compile(r"(?:डिस्क्रिप्शन|विवरण|ডেসক্রিপশন|বিবরণ)"), " description "),
+    (re.compile(r"(?:मेहमान(?:ों)?|अतिथि(?:यों)?|গেস্ট(?:দের)?|অতিথি(?:দের)?)"), " guests "),
+    (re.compile(r"(?:खत्म|समाप्त|শেষ)"), " end "),
+    (re.compile(r"(?:शुरू|प्रारंभ|শুরু)"), " start "),
 )
+
+_EN_HOUR_WORDS = {
+    "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
+    "seven": "7", "eight": "8", "nine": "9", "ten": "10", "eleven": "11", "twelve": "12",
+}
+_EN_SPOKEN_TIME = re.compile(
+    r"\b(" + "|".join(_EN_HOUR_WORDS) + r")\s*(?:o'?clock\s*)?(?:(a\.?m\.?|p\.?m\.?)|in\s+the\s+(morning|afternoon|evening)|at\s+night)\b",
+    re.IGNORECASE,
+)
+
+
+def _spoken_time_repl(m: re.Match[str]) -> str:
+    hr = _EN_HOUR_WORDS[m.group(1).lower()]
+    ampm = (m.group(2) or "").lower().replace(".", "")
+    tod = (m.group(3) or "").lower()
+    if ampm in ("am", "pm"):
+        return f"{hr} {ampm}"
+    if tod == "morning":
+        return f"{hr} am"
+    return f"{hr} pm"
 
 
 def has_indic(text: str) -> bool:
@@ -72,4 +103,18 @@ def normalize_indic(text: str) -> str:
     out = text.translate(_DIGIT_MAP)
     for pattern, repl in _INDIC_REPLACEMENTS:
         out = pattern.sub(repl, out)
+    return re.sub(r"\s{2,}", " ", out).strip()
+
+
+def naturalize_text(text: str) -> str:
+    """NLP naturalization for plain English, Hindi, and Bengali (spoken numbers, times, and answer cues)."""
+    if not text:
+        return text
+    out = normalize_indic(text)
+    out = _EN_SPOKEN_TIME.sub(_spoken_time_repl, out)
+    # Romanized Hinglish / Banglish common answer words
+    out = re.sub(r"\b(?:khatam|shesh)\b", "end", out, flags=re.IGNORECASE)
+    out = re.sub(r"\b(?:shuru)\b", "start", out, flags=re.IGNORECASE)
+    out = re.sub(r"\b(?:mehman|atithi)\b", "guests", out, flags=re.IGNORECASE)
+    out = re.sub(r"\b(?:chhod do|baad dao)\b", "skip", out, flags=re.IGNORECASE)
     return re.sub(r"\s{2,}", " ", out).strip()
