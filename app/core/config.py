@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     # The key of the production provider (Google AI, provider "google"). Never put a real key in source control: set it in the host's
     # environment. With provider "google" the model name has to be given too (AGENT_LLM_MODEL), because the default is an Ollama model.
     production_llm_api_key: SecretStr | None = None
+    transcribe_model: str = "gemini-3.5-transcribe-live"
 
     # Existing LGPSM Node.js backend
     lgpsm_backend_base_url: AnyHttpUrl = (
