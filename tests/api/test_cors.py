@@ -28,5 +28,5 @@ def test_another_address_may_not() -> None:
 def test_nothing_but_reading_and_posting_is_offered() -> None:
     methods = preflight("http://localhost:3000").headers["access-control-allow-methods"]
 
-    assert "PUT" not in methods and "PATCH" not in methods
+    assert "PUT" not in methods and "PATCH" in methods
     assert get_settings().cors_origins

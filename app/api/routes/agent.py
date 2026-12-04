@@ -8,6 +8,7 @@ from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Path
+from pydantic import BaseModel, Field
 
 from app.api import limits
 from app.api.deps import SignedIn, backend_failure, get_agent_service, signed_in
@@ -97,6 +98,25 @@ def read_thread(thread_id: ThreadId, who: Who, service: Agent) -> AgentThreadVie
     reply = build_reply(thread_id, state)
     history = [{"role": m["role"], "content": m["content"]} for m in state.get("history", [])]
     return AgentThreadView(**reply.model_dump(), history=history)
+
+
+class RenameThreadRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=120)
+
+
+@router.patch("/threads/{thread_id}")
+def rename_thread(thread_id: ThreadId, body: RenameThreadRequest, who: Who, service: Agent) -> dict[str, str]:
+    """Rename one of the signed-in person's saved conversations."""
+    clean = " ".join(body.title.split())
+    if not clean:
+        raise HTTPException(422, "Conversation title cannot be empty.")
+    try:
+        updated = service.rename_thread(thread_id, who.user.user_id, clean)
+    except PersistenceUnavailableError:
+        raise HTTPException(503, "The event assistant cannot rename conversations right now.") from None
+    if updated is None:
+        raise HTTPException(404, _NOT_FOUND)
+    return {"thread_id": thread_id, "title": updated}
 
 
 @router.delete("/threads/{thread_id}", status_code=204)

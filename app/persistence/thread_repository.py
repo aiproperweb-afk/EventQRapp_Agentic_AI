@@ -87,6 +87,14 @@ class ThreadRepository:
             {"$set": {"updated_at": datetime.now(UTC)}},
         )
 
+    def rename(self, thread_id: str, user_id: str, title: str) -> bool:
+        """Set a custom title on a thread owned by `user_id`; returns True if found."""
+        result = self.collection.update_one(
+            {"thread_id": thread_id, "user_id": user_id},
+            {"$set": {"title": title}},
+        )
+        return result.matched_count > 0
+
     def delete(self, thread_id: str, user_id: str) -> bool:
         """Delete a thread owned by `user_id`; returns True if a thread was removed."""
         result = self.collection.delete_one({"thread_id": thread_id, "user_id": user_id})

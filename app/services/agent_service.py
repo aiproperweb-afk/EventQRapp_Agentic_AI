@@ -134,12 +134,25 @@ class AgentService:
                 page = threads[start : start + limit]
                 titles = self.message_repository.first_user_messages([t["thread_id"] for t in page])
                 for thread in page:
-                    title = " ".join(titles.get(thread["thread_id"], "").split())
-                    if title:
+                    default_title = " ".join(titles.get(thread["thread_id"], "").split())
+                    if default_title:
+                        custom_title = " ".join(str(thread.get("title") or "").split())
+                        title = custom_title or default_title
                         found.append({"thread_id": thread["thread_id"], "title": title[:80], "updated_at": thread["updated_at"], "event_id": thread.get("event_id")})
                 if len(found) >= limit:
                     break
             return found[:limit]
+        except ConnectionFailure as exc:
+            raise PersistenceUnavailableError(_UNAVAILABLE) from exc
+
+    def rename_thread(self, thread_id: str, user_id: str, title: str) -> str | None:
+        """Rename a conversation owned by `user_id`; returns the cleaned title or None if not found."""
+        clean = " ".join(title.split())[:80]
+        if not clean:
+            return None
+        try:
+            updated = self.thread_service.repository.rename(thread_id, user_id, clean)
+            return clean if updated else None
         except ConnectionFailure as exc:
             raise PersistenceUnavailableError(_UNAVAILABLE) from exc
 
