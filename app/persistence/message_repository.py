@@ -50,3 +50,8 @@ class MessageRepository:
         for message in messages:
             message.pop("_id", None)
         return messages
+
+    def delete_for_thread(self, thread_id: str) -> int:
+        """Delete all persisted messages belonging to `thread_id`."""
+        result = self.collection.delete_many({"thread_id": thread_id})
+        return int(result.deleted_count)

@@ -16,6 +16,7 @@ router = APIRouter(prefix="/agent", tags=["Agent"])
 logger = logging.getLogger("app.tts")
 
 _ELEVENLABS_BASE = "https://api.elevenlabs.io/v1/text-to-speech"
+_FALLBACK_PREMADE_VOICE_ID = "EXAVITQu4vr4xnSDxMaL"  # Sarah (premade voice allowed on ElevenLabs free tier)
 _MARKDOWN_RE = re.compile(r"[*`#]+")
 
 
@@ -57,6 +58,17 @@ async def synthesize_speech(
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
+            if (
+                resp.status_code in (400, 402, 403)
+                and settings.elevenlabs_voice_id != _FALLBACK_PREMADE_VOICE_ID
+                and "library voices" in resp.text.lower()
+            ):
+                logger.info("elevenlabs_library_voice_fallback")
+                resp = await client.post(
+                    f"{_ELEVENLABS_BASE}/{_FALLBACK_PREMADE_VOICE_ID}",
+                    headers=headers,
+                    json=payload,
+                )
     except httpx.HTTPError as exc:
         logger.warning("elevenlabs_http_error: %s", exc)
         raise HTTPException(503, "Could not reach the voice service right now.") from None

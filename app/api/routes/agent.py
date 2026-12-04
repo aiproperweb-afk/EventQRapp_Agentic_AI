@@ -97,3 +97,14 @@ def read_thread(thread_id: ThreadId, who: Who, service: Agent) -> AgentThreadVie
     reply = build_reply(thread_id, state)
     history = [{"role": m["role"], "content": m["content"]} for m in state.get("history", [])]
     return AgentThreadView(**reply.model_dump(), history=history)
+
+
+@router.delete("/threads/{thread_id}", status_code=204)
+def delete_thread(thread_id: ThreadId, who: Who, service: Agent) -> None:
+    """Delete one of the signed-in person's saved conversations."""
+    try:
+        deleted = service.delete_thread(thread_id, who.user.user_id)
+    except PersistenceUnavailableError:
+        raise HTTPException(503, "The event assistant cannot delete conversations right now.") from None
+    if not deleted:
+        raise HTTPException(404, _NOT_FOUND)

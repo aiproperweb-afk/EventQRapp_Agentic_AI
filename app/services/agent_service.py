@@ -143,6 +143,16 @@ class AgentService:
         except ConnectionFailure as exc:
             raise PersistenceUnavailableError(_UNAVAILABLE) from exc
 
+    def delete_thread(self, thread_id: str, user_id: str) -> bool:
+        """Delete a conversation owned by `user_id` along with its stored messages."""
+        try:
+            deleted = self.thread_service.repository.delete(thread_id, user_id)
+            if deleted:
+                self.message_repository.delete_for_thread(thread_id)
+            return deleted
+        except ConnectionFailure as exc:
+            raise PersistenceUnavailableError(_UNAVAILABLE) from exc
+
     def read(self, thread_id: str, user_id: str) -> dict[str, Any] | None:
         """Where a thread of this user stands, with its messages; None when they have no such thread."""
         try:

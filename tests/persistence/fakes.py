@@ -78,6 +78,21 @@ class FakeCollection:
             self._apply_update(self.documents[matching_key], update)
             return SimpleNamespace(matched_count=1, upserted_id=None)
 
+    def delete_one(self, query: dict[str, Any]) -> SimpleNamespace:
+        with self.lock:
+            key = next((k for k, doc in self.documents.items() if self._matches(doc, query)), None)
+            if key is None:
+                return SimpleNamespace(deleted_count=0)
+            del self.documents[key]
+            return SimpleNamespace(deleted_count=1)
+
+    def delete_many(self, query: dict[str, Any]) -> SimpleNamespace:
+        with self.lock:
+            keys = [k for k, doc in self.documents.items() if self._matches(doc, query)]
+            for key in keys:
+                del self.documents[key]
+            return SimpleNamespace(deleted_count=len(keys))
+
     @staticmethod
     def _apply_update(
         document: dict[str, Any],
