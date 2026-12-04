@@ -130,9 +130,9 @@ async def live_transcribe(
     except WebSocketDisconnect:
         pass
     except Exception as exc:
-        logger.warning("live_transcribe_error", error=str(exc))
+        logger.warning("live_transcribe_error: %s", exc)
         try:
-            await websocket.send_json({"type": "error", "message": "Live voice transcription was interrupted."})
+            await websocket.send_json({"type": "error", "message": f"Live voice transcription failed: {exc}"})
         except Exception:
             pass
     finally:
