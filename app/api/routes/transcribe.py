@@ -87,7 +87,7 @@ async def live_transcribe(
 
     await websocket.accept()
 
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
     config = types.LiveConnectConfig(response_modalities=["TEXT"])
 
     try:
@@ -130,9 +130,9 @@ async def live_transcribe(
     except WebSocketDisconnect:
         pass
     except Exception as exc:
-        logger.warning("live_transcribe_error: %s", exc)
+        logger.warning("live_transcribe_error (model=%s): %s", settings.transcribe_model, exc)
         try:
-            await websocket.send_json({"type": "error", "message": f"Live voice transcription failed: {exc}"})
+            await websocket.send_json({"type": "error", "message": f"Live voice transcription failed ({settings.transcribe_model}): {exc}"})
         except Exception:
             pass
     finally:

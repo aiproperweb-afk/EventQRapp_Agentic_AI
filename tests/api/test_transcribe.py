@@ -77,7 +77,7 @@ def test_transcribe_streams_audio_and_transcripts(api: Harness, monkeypatch: pyt
                 yield await self._queue.get()
 
     class FakeClient:
-        def __init__(self, api_key: str) -> None:
+        def __init__(self, api_key: str, http_options=None) -> None:
             assert api_key == "test-google-key"
             self.aio = self
             self.live = self
