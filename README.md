@@ -194,4 +194,3 @@ call `use_model(True)` to use Ollama. No MongoDB or internet is needed.
   sessions are created through the backend). Give it its own database user.
 - **Keep `agent_writes`:** a record that is removed would let the same event or session be created again.
 - **Retention:** messages expire after `AGENT_MESSAGE_RETENTION_DAYS` (90); thread locks expire; threads, approvals and write records do not. Messages contain what people typed: shorten the period if the policy asks for it.
-# Whatsapp_Automation_Agent
