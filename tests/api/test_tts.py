@@ -11,6 +11,12 @@ from app.main import app
 from tests.api.harness import Harness
 
 
+@pytest.fixture(autouse=True)
+def voice_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Voice is off by default; these tests cover how it behaves when switched on."""
+    monkeypatch.setattr(tts_route, "voice_enabled", lambda: True)
+
+
 def test_tts_requires_auth(api: Harness) -> None:
     res = TestClient(app).post("/api/agent/tts", json={"text": "Hello"})
     assert res.status_code == 401

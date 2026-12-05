@@ -14,6 +14,12 @@ from app.main import app
 from tests.api.harness import Harness
 
 
+@pytest.fixture(autouse=True)
+def voice_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Voice is off by default; these tests cover how it behaves when switched on."""
+    monkeypatch.setattr(transcribe_route, "voice_enabled", lambda: True)
+
+
 def test_transcribe_requires_token(api: Harness) -> None:
     with pytest.raises(WebSocketDisconnect) as exc:
         with TestClient(app).websocket_connect("/api/agent/transcribe/live"):

@@ -10,7 +10,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app.api.deps import SignedIn, signed_in
-from app.core.config import get_settings
+from app.core.config import get_settings, voice_enabled
 
 router = APIRouter(prefix="/agent", tags=["Agent"])
 logger = logging.getLogger("app.tts")
@@ -34,6 +34,8 @@ async def synthesize_speech(
     body: TtsRequest,
     _: Annotated[SignedIn, Depends(signed_in)],
 ) -> Response:
+    if not voice_enabled():
+        raise HTTPException(404, "Voice is turned off.")
     settings = get_settings()
     api_key = settings.elevenlabs_api_key.get_secret_value().strip() if settings.elevenlabs_api_key else ""
     if not api_key:

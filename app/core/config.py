@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     production_llm_api_key: SecretStr | None = None
     transcribe_model: str = "gemini-3.5-transcribe-live"
 
+    # Voice (voice-to-text, spoken replies, voice-to-voice) is switched off: LGPSM takes typed messages only. The settings below are
+    # used only when it is on, which also needs the website built with NEXT_PUBLIC_LUMI_VOICE=on.
+    enable_voice: bool = False
+
     # ElevenLabs Text-to-Speech (optional; used for text-to-voice and voice-to-voice replies)
     elevenlabs_api_key: SecretStr | None = None
     elevenlabs_voice_id: str = "EXAVITQu4vr4xnSDxMaL"  # Sarah
@@ -85,3 +89,8 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Return a cached settings instance."""
     return Settings()
+
+
+def voice_enabled() -> bool:
+    """Whether the voice endpoints answer."""
+    return get_settings().enable_voice

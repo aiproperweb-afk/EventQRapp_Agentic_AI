@@ -11,7 +11,7 @@ from google import genai
 from google.genai import types
 
 from app.api.deps import backend_transport
-from app.core.config import get_settings
+from app.core.config import get_settings, voice_enabled
 from app.tools.custom.backend import BackendClient, BackendError
 from app.tools.custom.user import get_current_user
 
@@ -66,6 +66,10 @@ async def live_transcribe(
     websocket: WebSocket,
     transport: Annotated[httpx.BaseTransport | None, Depends(backend_transport)],
 ) -> None:
+    if not voice_enabled():
+        await websocket.close(code=4403, reason="Voice is turned off.")
+        return
+
     if not _allowed_origin(websocket.headers.get("origin")):
         await websocket.close(code=4403, reason="Origin not allowed")
         return
