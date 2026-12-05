@@ -10,8 +10,6 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.types import interrupt
 
 from app.core.config import get_settings
-from pydantic import BaseModel, Field
-
 from app.graph.conversation.answers import (
     bare_value_questions,
     is_whole_answer,
@@ -20,6 +18,7 @@ from app.graph.conversation.answers import (
     read_answer,
 )
 from app.graph.conversation.description import suggest
+from app.graph.conversation.general_rag import answer_general_query
 from app.graph.conversation.grounding import (
     EVENT_NOUNS,
     candidate,
@@ -31,7 +30,6 @@ from app.graph.conversation.grounding import (
     read_session_reply,
     without_title,
 )
-from app.graph.conversation.general_rag import answer_general_query
 from app.graph.conversation.platform_match import match_platform_details
 from app.graph.conversation.questions import (
     build_questions,
@@ -40,6 +38,13 @@ from app.graph.conversation.questions import (
     summary,
 )
 from app.graph.conversation.session_names import suggest_names
+from app.graph.conversation.understanding import (
+    KIND_WORDS,
+    read_details,
+    referred_answers,
+    sort_details,
+    worth_reading,
+)
 from app.graph.manage.understand import understand
 from app.graph.planning.validation import STILL_NEEDED, session_slots
 from app.graph.state import ChatState, EventAgentState
@@ -61,6 +66,7 @@ from app.services.llm import get_chat_model
 from app.services.platform import current_platform
 from app.services.policy import refusals, screen
 from app.services.policy_indic import language_of
+from app.services.product_guide import about, written_answer
 from app.utils.indic import has_indic, naturalize_text, normalize_indic
 from app.utils.stop import STOP, STOPPED
 
@@ -233,6 +239,9 @@ def check_policy(state: EventAgentState) -> dict[str, Any]:
         update["user_request"] = text = ""
 
     found = screen(text)
+    # being asked how system users check guests in, or add them, is a question to answer, not something to carry out
+    if not answering and about(text) and set(found.keys) <= {"checkin", "staff"}:
+        found = screen("")
     # a message that is plainly the one text asked for ("Password Security Workshop") is that text, not a request
     names_something = answering and len(pending) == 1 and pending[0]["id"] in _FREE_TEXT and not REQUEST_LIKE.search(text)
     if found.topics and not names_something:
@@ -272,6 +281,8 @@ def detect_intent(state: EventAgentState) -> dict[str, Any]:
     if state.get("status") == UNFINISHED:  # an event is already being made
         return {"intent": IntentCategory.CREATE_EVENT.value, "node_trace": ["detect_intent"]}
     user_text = _latest_user_text(state)
+    if about(user_text):  # asking to be told about the product: nothing is to be done
+        return {"intent": IntentCategory.GENERAL_QUERY.value, "node_trace": ["detect_intent"]}
     # a task on an existing event is recognised by rule, so the people it names never reach the model
     if task := understand(user_text):
         return {"intent": IntentCategory.UPDATE_EVENT.value, "manage": {**task, "text": user_text, "step": "work"}, "node_trace": ["detect_intent"]}
@@ -301,35 +312,49 @@ def _today():
     return datetime.now(ZoneInfo(get_settings().default_time_zone)).date()
 
 
-class _PendingAnswersOutput(BaseModel):
-    answers: dict[str, str] = Field(default_factory=dict)
+def _settled(requirements: dict[str, Any], name: str) -> bool:
+    if name == "description":
+        return requirements.get("description_choice") is not None
+    if name == "expected_guests" and requirements.get("expected_guests_skipped"):
+        return True
+    return requirements.get(name) not in (None, [])
 
 
-def _extract_pending_answers_llm(open_questions: list[dict[str, Any]], message: str) -> dict[str, str]:
-    """Use the LLM to map a natural spoken/typed reply onto open pending questions."""
-    if not open_questions or not message.strip():
-        return {}
-    lines: list[str] = []
-    for q in open_questions:
-        opts = ", ".join(f"{o['label']} (value={o['value']})" for o in (q.get("options") or []))
-        lines.append(f"- id={q['id']} | header={q.get('header', '')} | question={q.get('text', '')}" + (f" | options=[{opts}]" if opts else ""))
-    prompt = (
-        "You are a multilingual NLP normalizer for an event assistant.\n"
-        "The user may reply in plain English, Hindi (Devanagari or Hinglish), or Bengali (Bengali script or Banglish), including voice-to-text transcripts with colloquial phrasing or number words.\n"
-        "Map the user's message onto any of the open questions below that they clearly answered.\n"
-        "Return JSON {\"answers\": {\"<question_id>\": \"<chosen option value or extracted answer>\"}}.\n"
-        "Use the option's exact `value` when an option matches (e.g. 'Business & Corporate', 'SUGGEST', 'NONE', 'SKIP', 'DIGITAL', 'yes', 'no').\n"
-        "For times, return 24h HH:MM or standard time (e.g. '21:00' or '9:00 PM'). Omit any question not answered.\n\n"
-        "Open questions:\n" + "\n".join(lines)
-    )
-    try:
-        structured = get_chat_model().with_structured_output(_PendingAnswersOutput)
-        result = structured.invoke([SystemMessage(content=prompt), HumanMessage(content=message)])
-        parsed = result if isinstance(result, _PendingAnswersOutput) else _PendingAnswersOutput.model_validate(result)
-        valid_ids = {q["id"] for q in open_questions}
-        return {k: str(v).strip() for k, v in parsed.answers.items() if k in valid_ids and str(v).strip()}
-    except Exception:  # noqa: BLE001
-        return {}
+def _read_further(
+    text: str,
+    asked: list[dict[str, Any]],
+    requirements: dict[str, Any],
+    candidates: dict[str, Any],
+    details: list | None = None,
+    skip: set[str] | frozenset[str] = frozenset(),
+) -> None:
+    """Fill what is still empty from a reading in any language. Nothing the rules or the user already settled is replaced."""
+    today = _today()
+    if details is None:
+        details = read_details(get_chat_model(), text, today, asked, requirements)
+    taken, to_confirm = sort_details(details, text, today, asked)
+
+    for name, value in taken.items():
+        if name in skip or _settled(requirements, name):
+            continue
+        changes, again = read_answer(name, value, requirements, today)
+        requirements.update({key: change for key, change in changes.items() if key == name or not _settled(requirements, key)})
+        if name == "food_options" and changes and requirements.get("food") is None:
+            requirements["food"] = True
+        if again:
+            candidates[name] = again
+        else:
+            candidates.pop(name, None)
+    for name, offered in to_confirm.items():
+        if name not in skip and not _settled(requirements, name):
+            candidates.setdefault(name, offered)
+
+
+def _is_reference_only(message: str) -> bool:
+    return len(message.split()) <= 6
+
+
+_CHOICE_REPLIES = ("invitation_type", "rsvp", "food", "session_choice", "session_order", "sessions_confirm")
 
 
 def apply_answers(state: EventAgentState) -> dict[str, Any]:
@@ -338,6 +363,9 @@ def apply_answers(state: EventAgentState) -> dict[str, Any]:
     answers = dict(state.get("answers") or {})
     message = (state.get("user_request") or "").strip()
     unclear = False
+    unsure: dict[str, Any] = {}
+    read = None  # the model's reading of this message, once it has been asked
+    beyond = ""  # a reply used up by its answers, which may state more than was asked
     if message and pending:
         kinds = bare_value_questions(message)
         named = [q for q in pending if q["id"] not in answers and match_option(q, message, by_number=False)]
@@ -355,22 +383,36 @@ def apply_answers(state: EventAgentState) -> dict[str, Any]:
             question = pending[0]
             if question["id"] not in answers and (match_option(question, message) or is_whole_answer(question["id"], message)):
                 answers[question["id"]], message = message, ""
+            elif question["id"] in _CHOICE_REPLIES and has_indic(message):  # "हाँ", "না" and the like
+                natural = naturalize_text(message).strip(" .।!")
+                if is_whole_answer(question["id"], natural):
+                    answers[question["id"]], message = natural, ""
         elif len(named) == 1:
             answers[named[0]["id"]], message = message, ""
 
+        if message:
+            for name, value in referred_answers([q for q in pending if q["id"] not in answers], message).items():
+                answers[name] = value
+            if len(pending) == 1 and pending[0]["id"] in answers and _is_reference_only(message):
+                message = ""
         if message:
             natural_msg = naturalize_text(message)
             rule_matched = match_answers_in_text(pending, natural_msg, answers)
             answers.update(rule_matched)
             still_open = [q for q in pending if q["id"] not in answers]
-            if still_open and (len(still_open) > 1 or len(message.split()) >= 2):
-                answers.update(_extract_pending_answers_llm(still_open, message))
+            if still_open and (len(still_open) > 1 or len(message.split()) >= 2 or not message.isascii()):
+                wanted = {q["id"] for q in still_open}
+                read = read_details(get_chat_model(), message, _today(), still_open, state.get("requirements"))
+                taken, to_confirm = sort_details(read, message, _today(), still_open)
+                answers.update({name: value for name, value in taken.items() if name in wanted})
+                unsure = {name: offered for name, offered in to_confirm.items() if name in wanted}
             if any(q["id"] in answers for q in pending) and all(q["id"] in answers for q in pending):
-                message = ""
+                beyond, message = message, ""
 
     requirements = dict(state.get("requirements") or {})
     candidates = dict(state.get("candidates") or {})
     today = _today()
+    candidates.update(unsure)  # understood, but to be confirmed: the question stays open with the reading offered
     for question in pending:
         name = question["id"]
         if name not in answers:
@@ -386,6 +428,15 @@ def apply_answers(state: EventAgentState) -> dict[str, Any]:
             if name in requirements and name not in changes and name != "session_order":
                 requirements[name] = [] if name in ("sessions", "food_options") else None
             candidates[name] = again
+
+    if len(beyond.split()) >= 3 or (beyond and not beyond.isascii()):
+        # what else the reply says is kept now, so that it is not asked for later
+        asked = {q["id"] for q in pending}
+        ruled = read_by_rules(normalize_indic(beyond)).model_dump(exclude_unset=True)
+        for name, value in ruled.items():
+            if name not in asked and value not in (None, [], False) and not _settled(requirements, name):
+                requirements[name] = value
+        _read_further(beyond, pending, requirements, candidates, read, skip=asked)
 
     return {
         "requirements": EventRequirements.model_validate(requirements).model_dump(),
@@ -449,6 +500,10 @@ def extract_requirements(state: EventAgentState) -> dict[str, Any]:
         # Cross-script Hindi/Bengali input cannot be matched by ASCII substring in ground()
         for field in ("title", "category", "subcategory", "location", "host_name", "invitation_type"):
             val = getattr(raw_suggested, field, None)
+            if field in ("title", "location", "host_name") and val and str(val).casefold() not in user_text.casefold():
+                continue  # not the user's words: the reading below offers it for confirmation
+            if field == "title" and val and re.search(KIND_WORDS, str(val)):
+                continue  # says what kind of event it is, not what it is called
             if val and not checked.get(field):
                 checked[field] = val
     if "host_name" in asked and suggested.host_name:
@@ -486,6 +541,9 @@ def extract_requirements(state: EventAgentState) -> dict[str, Any]:
             candidates[name] = offered
 
     accumulated = EventRequirements.model_validate(accumulated).model_dump()
+    if worth_reading(user_text):
+        _read_further(user_text, state.get("pending_questions") or [] if asked else [], accumulated, candidates)
+        accumulated = EventRequirements.model_validate(accumulated).model_dump()
     nothing_new = bool(asked) and bool(user_text.strip()) and accumulated == existing.model_dump() and candidates == (state.get("candidates") or {})
     return {
         "requirements": accumulated,
@@ -655,11 +713,13 @@ def ask_user(state: EventAgentState) -> dict[str, Any]:
 # -------------------------------------------------------------------------
 def handle_general_query(state: EventAgentState) -> dict[str, Any]:
     """Handle general query intent with EventQRApp RAG context and the configured LLM."""
-    reply_text: str | None = None
-    try:
-        reply_text = answer_general_query(state, current_platform(), get_chat_model())
-    except Exception:
-        reply_text = None
+    asked = str(state.get("user_request") or "")
+    reply_text: str | None = written_answer(asked)
+    if reply_text is None:
+        try:
+            reply_text = answer_general_query(state, current_platform(), get_chat_model())
+        except Exception:
+            reply_text = None
     return {"status": "general_query_handled", "general_reply": reply_text, "node_trace": ["handle_general_query"]}
 
 

@@ -7,6 +7,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 
 from app.services.platform import Platform
 from app.services.privacy import mask_event_id
+from app.services.product_guide import KNOWLEDGE
 
 _EVENTS_PATH = "/api/v1/events"
 
@@ -14,6 +15,9 @@ _SYSTEM_PROMPT = """You are Lumi, the friendly, intelligent AI assistant for Eve
 
 You help event organizers and administrators plan, create, and manage events, sessions, guests, and check-in staff on EventQRApp.
 - Respond naturally, warmly, and concisely like a helpful AI assistant (never dump robotic policy disclaimers unless the user actually asks for something restricted).
+- You are EventQRApp's own assistant: speak about it in the first person ("I", "we", "our"), explain things politely, calmly and step by step, and never speak of it as someone else's product.
+- When asked about EventQRApp or system users, welcome the person warmly and answer only from the product facts below; if they do not cover something, say you are not sure instead of inventing it. Never quote prices.
+- Put names of screens and buttons in **bold** and details such as dates and limits in *italics*.
 - Multilingual fluency: Understand English, Hindi (Devanagari & romanized Hinglish), and Bengali (Bengali script & romanized Banglish), including voice transcripts with phonetic or cross-script quirks. Always reply in the language the user is speaking/writing (Hindi in Devanagari for Hindi, Bengali in Bengali script for Bengali, English for English) and never confuse Hindi and Bengali.
 - Use the live EventQRApp context below to answer questions accurately about the user's events, categories, and platform capabilities.
 - Always refer to event IDs in masked form (e.g. EVT_F54A), never raw database IDs.
@@ -102,7 +106,7 @@ def answer_general_query(
     if not user_text:
         return None
     context = _platform_context(platform)
-    system = f"{_SYSTEM_PROMPT}\n\nLive EventQRApp Context:\n{context}"
+    system = f"{_SYSTEM_PROMPT}\n\n{KNOWLEDGE}\n\nLive EventQRApp Context:\n{context}"
     messages: list[BaseMessage] = [SystemMessage(content=system), *_recent_messages(state.get("history") or [], user_text)]
     result = model.invoke(messages)
     content = getattr(result, "content", result)

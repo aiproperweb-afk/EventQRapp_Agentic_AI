@@ -16,9 +16,9 @@ def _lines(steps: tuple[ExecutionStep, ...]) -> str:
 
 def _next_steps(plan: EventPlan) -> str:
     send = {
-        "DIGITAL": "send the invitations (e-mail is free; WhatsApp is billed and paid before it is sent)",
+        "DIGITAL": "send the invitations (charged per guest)",
         "PRINT": "pay for and download the printed cards",
-        "BOTH": "send the invitations (e-mail is free; WhatsApp is billed) and download the printed cards (billed)",
+        "BOTH": "send the invitations and download the printed cards (charged per guest)",
     }[plan.invitation_type]
     return (
         f"Next, in the app: open the event, check its card design and entry rules, add your guests, then {send}. "

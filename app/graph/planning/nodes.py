@@ -95,15 +95,13 @@ def _billing(req: EventRequirements, rates: BillingRates, notes: list[str]) -> d
     if req.expected_guests:
         subtotal, gst, total = price_for(req.expected_guests, rates)
         estimate.update(expected_guests=req.expected_guests, subtotal=subtotal, gst=gst, total=total)
-        # the most it can come to: email invitations cost nothing
-        charged = {"PRINT": "get a printed card", "BOTH": "are invited on WhatsApp or get a printed card"}.get(req.invitation_type or "", "are invited on WhatsApp")
-        notes.append(f"Estimated cost if all {req.expected_guests} guests {charged}: ₹{total} ({price}).")
+        notes.append(f"Estimated cost for {req.expected_guests} guests: ₹{total} ({price}).")
     unsure = ""
     if rates.rate_source == "assumed_default":
         unsure = " The rate shown is the platform's usual one: your own rate, set by the administrator, could not be read."
     if rates.gst_source == "assumed_default":
         unsure += " The GST shown is the usual rate and could not be confirmed."
-    notes.append(f"Creating the event and email invitations are free. A guest invited on WhatsApp or given a printed card is billed once, at {price}, paid before it goes out (an administrator may instead allow payment by the event's end).{unsure}")
+    notes.append(f"Creating the event is not charged. Invitations and printed cards are charged per guest, at {price} (an administrator may allow payment by the event's end).{unsure}")
     if req.ticket_price_mentioned:
         notes.append("Ticket prices cannot be set: the administrator sets the price per guest.")
     return estimate

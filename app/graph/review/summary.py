@@ -42,13 +42,13 @@ def render_summary(plan: dict[str, Any], revision: int) -> str:
     assumed = " (usual figures: yours could not be read)" if "assumed_default" in (bill.rate_source, bill.gst_source) else ""
     per_guest = (
         f"Price per guest, set by the administrator: ₹{bill.rate_per_invitee} + {bill.gst_percent}% GST{assumed}. "
-        "Creating the event and e-mail invitations are free; a guest invited on WhatsApp or given a printed card is billed once."
+        "Creating the event is not charged; invitations and printed cards are charged per guest."
     )
     price = [per_guest]
     if bill.total is not None:
         price.append(f"Estimate for {bill.expected_guests} guests, if all are charged: ₹{bill.subtotal} + ₹{bill.gst} GST = ₹{bill.total}.")
     # the notes that say the same as the lines above are not repeated
-    notes = [n for n in p.notes if not n.startswith(("Creating the event and email invitations", "Estimated cost", "The event is live"))]
+    notes = [n for n in p.notes if not n.startswith(("Creating the event is not charged", "Estimated cost", "The event is live"))]
     parts = [
         f"Here is your event plan, version {revision}. Please check it.",
         "\n".join(f"- {label}: {value} ({came})" for label, value, came in rows),

@@ -83,7 +83,7 @@ def test_approving_creates_the_event_and_its_sessions_and_reports_what_was_read_
     assert [s["attempts"] for s in done["execution"]["steps"]] == [1, 1, 1]
     assert done["execution"]["steps"][0]["key"] == api.backend.sent[0][2]
     for words in ("is created. I read it back and it matches", "Keynote, Field walk", f"Event id: {mask_event_id(event)}", "add your guests",
-                  "send the invitations", "billed", "Guests have received nothing yet."):
+                  "send the invitations", "charged per guest", "Guests have received nothing yet."):
         assert words in done["reply"], words
     assert event not in done["reply"]
     # the report comes after reading both back
@@ -97,7 +97,7 @@ def test_approving_creates_the_event_and_its_sessions_and_reports_what_was_read_
 
 
 @pytest.mark.parametrize(("kind", "words"), [("printed cards only", "pay for and download the printed cards"), (
-    "both digital and printed invitations", "send the invitations (e-mail is free; WhatsApp is billed) and download the printed cards")])
+    "both digital and printed invitations", "send the invitations and download the printed cards (charged per guest)")])
 def test_the_next_steps_fit_the_invitations(api: Harness, kind: str, words: str) -> None:
     done = decide(api, shown(api, COMPLETE.replace("digital invitations", kind)), "Approve")
 

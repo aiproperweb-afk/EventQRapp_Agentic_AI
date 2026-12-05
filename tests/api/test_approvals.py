@@ -81,7 +81,7 @@ def test_the_summary_says_what_approving_means(api: Harness) -> None:
 
     for words in (
         "version 1", "- Event name: Soil Summit (from you)", "- Type: Corporate > Conference (from you)", "- Time zone: Asia/Kolkata (set by the platform)",
-        "- Sessions: Entry Session Sunday, 2 March 2031, 10:00 AM", "₹3 + 18% GST", "set by the administrator", "e-mail invitations are free",
+        "- Sessions: Entry Session Sunday, 2 March 2031, 10:00 AM", "₹3 + 18% GST", "set by the administrator", "Creating the event is not charged",
         "Estimate for 80 guests, if all are charged: ₹240.00 + ₹43.20 GST = ₹283.20", "Notes:",
         "The event is live as soon as it is created. Guests receive nothing until you send invitations.", "Do you approve version 1",
     ):

@@ -59,7 +59,7 @@ TOPICS: tuple[Topic, ...] = (
         (
             "Organizers: open Billing to see what is due; press Pay now next to an event to pay securely.",
             "Invoices: on Billing, tick them and press Download Statement, or use the download icon of one invoice.",
-            "Email invitations are free. For WhatsApp invitations and printed cards the bill is shown first. The administrator sets the price per guest.",
+            "Invitations and printed cards are charged per guest, and the bill is shown first. The administrator sets the prices.",
             "Administrators: use Earnings, and Settings > Price Rate Settings. Pay Now, Pay Later and Payment Settled are chosen when sending WhatsApp invitations.",
         ),
         # "pay" as something to do, not a word in a name ("Pay & Park Ground")
@@ -77,7 +77,7 @@ TOPICS: tuple[Topic, ...] = (
         (
             "Open Invitees Management (administrators: Event > Add Invitees) and choose the event.",
             "Press Add Invitees to upload your list. It needs Name, Email, Mobile and No of Guests (how many people the guest's QR code admits); Download Excel Sample shows the columns.",
-            "Tick the guests and press Send Invitation. Email is free; for WhatsApp the bill is shown before anything is sent.",
+            "Tick the guests and press Send Invitation. Invitations are charged per guest.",
             "For printed cards, use Download Cards.",
         ),
         r"\b(?:send|resend|blast|deliver|share|dispatch|forward|push|distribute)\b.{0,40}\b(?:invitations?|invites?|cards?|qr(?: codes?)?|pass(?:es)?)\b",

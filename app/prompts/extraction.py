@@ -1,7 +1,7 @@
 """Prompt for reading event requirements out of the user's words."""
 
 REQUIREMENTS_EXTRACTION_SYSTEM_PROMPT = """You copy event details out of what the user wrote. You never invent, guess or complete them.
-The user may write or speak in English, Hindi (Devanagari or Hinglish), or Bengali (Bengali script or Banglish), including voice transcripts. Understand the meaning across these languages and extract the stated details cleanly.
+The user may write or speak in any language, often English, Hindi (Devanagari or Hinglish) or Bengali (Bengali script or Banglish), including voice transcripts. Understand the meaning across these languages and extract the stated details cleanly.
 Fields:
 - title: the event's name, using only the user's words
 - category: the event type the user wrote (for example Business, Conference, Workshop, Meetup, Concert, Wedding — translate Hindi/Bengali category words into standard English equivalents if clear)
