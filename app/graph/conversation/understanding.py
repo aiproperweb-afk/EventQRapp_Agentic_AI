@@ -65,7 +65,9 @@ _PRONOUNS = {"me", "i", "us", "we", "my", "our", "myself", "ourselves"}
 _REFERENCES = {
     "contact_number": re.compile(r"\b(?:my|own|same)(?: own)? (?:phone |mobile |contact )?(?:number|no\b)", re.IGNORECASE),
     "host_name": re.compile(
-        r"\b(?:i(?:'| a)?m (?:the )?host(?:ing)?|we(?:'| a)?re (?:the )?host(?:ing|s)?|hosted by (?:me|us)|host is (?:me|us)|my (?:organi[sz]ation|company))\b",
+        r"\b(?:i(?:'| a)?m (?:the )?host(?:ing)?|we(?:'| a)?re (?:the )?host(?:ing|s)?|hosted by (?:me|us|my (?:organi[sz]ation|company))|host is (?:me|us|my (?:organi[sz]ation|company)))\b"
+        # "my company" alone points at the user; followed by more words it may be naming someone ("my company is Green Trust")
+        r"|\bmy (?:organi[sz]ation|company)(?=\s*(?:$|[.!,]|is hosting\b|will host\b|hosts\b))",
         re.IGNORECASE,
     ),
 }
@@ -128,6 +130,8 @@ def referred_answers(pending: list[dict[str, Any]], text: str) -> dict[str, str]
     found: dict[str, str] = {}
     for question in pending:
         pattern = _REFERENCES.get(question.get("id"))
+        if question.get("id") == "contact_number" and len(re.sub(r"\D", "", ascii_digits(text))) >= 7:
+            continue  # a number is written out: that one is meant
         if pattern and pattern.search(text) and (own := _own_option(question)):
             found[question["id"]] = own
     ordinal = _ORDINAL.match(text.strip())
@@ -208,12 +212,12 @@ def sort_details(
     confirm: dict[str, dict[str, Any]] = {}
     questions = {q.get("id"): q for q in asked or []}
     offered = {name: [str(o["value"]) for o in q.get("options") or []] for name, q in questions.items()}
-    digits = re.sub(r"(?<=\d),(?=\d)", "", ascii_digits(message))
     for detail in details:
         name, value, quote = detail.field, detail.value.strip(), detail.quote.strip()
         if name in take or name in confirm:
             continue
         only_question = len(questions) == 1 and name in questions
+        digits = re.sub(r"(?<=\d),(?=\d)", "", ascii_digits(quote))  # a number counts only where its own words are
         # a choice has to be what was asked alone, or quoted with words about it
         if name in _ABOUT and name != "description" and name != "expected_guests" and not (only_question or _about(name, quote)):
             continue

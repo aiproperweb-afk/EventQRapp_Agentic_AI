@@ -327,11 +327,24 @@ def _read_further(
     candidates: dict[str, Any],
     details: list | None = None,
     skip: set[str] | frozenset[str] = frozenset(),
+    answered: list[str] | None = None,
 ) -> None:
     """Fill what is still empty from a reading in any language. Nothing the rules or the user already settled is replaced."""
     today = _today()
     if details is None:
         details = read_details(get_chat_model(), text, today, asked, requirements)
+    if {"sessions", "sessions_confirm"} & {q.get("id") for q in asked}:
+        skip = set(skip) | {"date", "start_time", "end_time", "title", "location"}  # these words are about the sessions
+    # words that already are an answer ("Pune Food Festival") are not read again as another detail
+    used = [value.casefold() for value in answered or []]
+    organizer = str(requirements.get("organizer_name") or "").casefold()
+    details = [
+        d
+        for d in details
+        if not any(d.quote.casefold() in value for value in used)
+        # whose account an event is for is not who hosts it
+        and not (d.field == "host_name" and (d.value.casefold() == organizer or re.search(r"organi[sz]er", d.quote, re.IGNORECASE)))
+    ]
     taken, to_confirm = sort_details(details, text, today, asked)
 
     for name, value in taken.items():
@@ -394,7 +407,7 @@ def apply_answers(state: EventAgentState) -> dict[str, Any]:
             for name, value in referred_answers([q for q in pending if q["id"] not in answers], message).items():
                 answers[name] = value
             if len(pending) == 1 and pending[0]["id"] in answers and _is_reference_only(message):
-                message = ""
+                beyond, message = message, ""
         if message:
             natural_msg = naturalize_text(message)
             rule_matched = match_answers_in_text(pending, natural_msg, answers)
@@ -432,11 +445,16 @@ def apply_answers(state: EventAgentState) -> dict[str, Any]:
     if len(beyond.split()) >= 3 or (beyond and not beyond.isascii()):
         # what else the reply says is kept now, so that it is not asked for later
         asked = {q["id"] for q in pending}
-        ruled = read_by_rules(normalize_indic(beyond)).model_dump(exclude_unset=True)
+        own_words = [str(answers[n]) for n in ("title", "location", "host_name", "description", "contact_number") if n in answers]
+        rest = beyond
+        for value in own_words:
+            rest = re.sub(re.escape(value), " ", rest, flags=re.IGNORECASE)
+        ruled = read_by_rules(normalize_indic(rest)).model_dump(exclude_unset=True)
+        about_sessions = {"date", "start_time", "end_time", "ends_next_day", "title", "location"} if asked & {"sessions", "sessions_confirm"} else set()
         for name, value in ruled.items():
-            if name not in asked and value not in (None, [], False) and not _settled(requirements, name):
+            if name not in asked | about_sessions and value not in (None, [], False) and not _settled(requirements, name):
                 requirements[name] = value
-        _read_further(beyond, pending, requirements, candidates, read, skip=asked)
+        _read_further(beyond, pending, requirements, candidates, read, skip=asked, answered=own_words)
 
     return {
         "requirements": EventRequirements.model_validate(requirements).model_dump(),
