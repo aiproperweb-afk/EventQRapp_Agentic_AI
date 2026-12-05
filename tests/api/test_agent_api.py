@@ -50,6 +50,18 @@ def test_a_complete_request_gives_a_plan_with_platform_ids_and_price(api: Harnes
     assert not any("not yet matched" in a for a in plan["notes"])
 
 
+def test_each_channel_price_is_shown_and_the_estimate_is_the_most_it_can_come_to(api: Harness) -> None:
+    api.backend.channel_rates = {"email": 3, "whatsapp": 4, "all": 5, "card": 3}
+
+    body = api.send(COMPLETE).json()
+
+    billing = body["plan"]["billing"]
+    assert billing["channel_rates"] == {"email": "3", "whatsapp": "4", "all": "5", "card": "3"}
+    assert billing["rate_per_invitee"] in {"3", "5", "8"}  # card only, digital, or both
+    assert "email ₹3, WhatsApp ₹4, email and WhatsApp ₹5, printed card ₹3" in body["reply"]
+    assert "at the most they can come to" in body["reply"]
+
+
 def values(body: dict, name: str) -> list[str]:
     return [o["value"] for q in body["questions"] if q["id"] == name for o in q["options"]]
 

@@ -151,7 +151,9 @@ class BillingEstimate(PlanModel):
     """Information only: what sending the invitations would cost at the administrator's price."""
 
     currency: Literal["INR"] = "INR"
+    # the most one guest can come to for this kind of invitation (the single rate on a backend without channel prices)
     rate_per_invitee: Decimal = Field(ge=0)
+    channel_rates: dict[str, Decimal] | None = Field(default=None, exclude_if=lambda value: value is None)
     gst_percent: Decimal = Field(ge=0, le=50)
     rate_source: RateSource
     gst_source: GstSource

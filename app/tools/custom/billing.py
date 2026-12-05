@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.schemas.tools import CurrentUser
-from app.services.billing_rates import BillingRates, default_rates
+from app.services.billing_rates import CHANNELS, BillingRates, default_rates
 from app.tools.custom.backend import BackendClient, BackendError
 
 
@@ -33,23 +33,35 @@ def _read(client: BackendClient, path: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _channels(value: Any) -> tuple[tuple[str, Decimal], ...]:
+    """All four channel prices, or nothing: a partial answer is not used."""
+    if not isinstance(value, dict):
+        return ()
+    prices = tuple((key, _amount(value.get(key), 10_000)) for key in CHANNELS)
+    return () if any(price is None for _, price in prices) else prices
+
+
 def get_price(client: BackendClient, user: CurrentUser, organizer_id: str | None) -> BillingRates:
     """The price that applies to `organizer_id`'s invitations, saying where each figure came from."""
     fallback = default_rates()
     rate: Decimal | None = None
     rate_source = fallback.rate_source
     gst: Decimal | None = None
+    channels: tuple[tuple[str, Decimal], ...] = ()
 
     if user.role == "ADMIN":
         if organizer_id:
             own = _read(client, f"/api/users/{organizer_id}/rate")
             rate = _amount(own.get("effectiveRate"), 10_000)
+            channels = _channels(own.get("channelRates"))
             if rate is not None:
-                rate_source = "organizer_rate" if own.get("customRate") is not None else "platform_rate"
+                own_price = own.get("customChannelRates") is True or own.get("customRate") is not None
+                rate_source = "organizer_rate" if own_price else "platform_rate"
         gst = _amount(_read(client, "/api/v1/settings/pricing").get("gstPercent"), 50)
     else:
         mine = _read(client, "/api/v1/billing/rate")
         rate = _amount(mine.get("ratePerInvitee"), 10_000)
+        channels = _channels(mine.get("rates"))
         if rate is not None:
             rate_source = "organizer_rate" if mine.get("custom") is True else "platform_rate"
         gst = _amount(mine.get("gstPercent"), 50)
@@ -59,4 +71,5 @@ def get_price(client: BackendClient, user: CurrentUser, organizer_id: str | None
         gst_percent=fallback.gst_percent if gst is None else gst,
         rate_source=rate_source,
         gst_source=fallback.gst_source if gst is None else "backend",
+        channels=channels,
     )

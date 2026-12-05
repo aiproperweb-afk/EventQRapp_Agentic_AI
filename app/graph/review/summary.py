@@ -3,6 +3,7 @@
 from typing import Any
 
 from app.schemas.plan import EventPlan, Source
+from app.services.billing_rates import price_line
 from app.utils.dates import clock_label, date_label
 
 _KINDS = {"DIGITAL": "Digital (e-mail and WhatsApp)", "PRINT": "Printed cards", "BOTH": "Both digital and printed"}
@@ -41,13 +42,18 @@ def render_summary(plan: dict[str, Any], revision: int) -> str:
 
     bill = p.billing
     assumed = " (usual figures: yours could not be read)" if "assumed_default" in (bill.rate_source, bill.gst_source) else ""
+    figures = (
+        f"Prices per guest, set by the administrator: {price_line(bill.channel_rates)}, plus {bill.gst_percent}% GST"
+        if bill.channel_rates else f"Price per guest, set by the administrator: ₹{bill.rate_per_invitee} + {bill.gst_percent}% GST"
+    )
     per_guest = (
-        f"Price per guest, set by the administrator: ₹{bill.rate_per_invitee} + {bill.gst_percent}% GST{assumed}. "
+        f"{figures}{assumed}. "
         "Creating the event is not charged; invitations and printed cards are charged per guest."
     )
     price = [per_guest]
+    most = ", at the most they can come to" if bill.channel_rates else ""
     if bill.total is not None:
-        price.append(f"Estimate for {bill.expected_guests} guests, if all are charged: ₹{bill.subtotal} + ₹{bill.gst} GST = ₹{bill.total}.")
+        price.append(f"Estimate for {bill.expected_guests} guests, if all are charged{most}: ₹{bill.subtotal} + ₹{bill.gst} GST = ₹{bill.total}.")
     # the notes that say the same as the lines above are not repeated
     notes = [n for n in p.notes if not n.startswith(("Creating the event is not charged", "Estimated cost", "The event is live"))]
     parts = [

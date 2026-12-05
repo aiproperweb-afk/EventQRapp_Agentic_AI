@@ -4,6 +4,7 @@ The details are checked first (validation.py); anything the user can put right g
 price). Nothing else is filled in: a detail without an answer stops planning.
 """
 
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -22,7 +23,13 @@ from app.schemas.plan import (
     session_window,
 )
 from app.schemas.requirements import EventRequirements
-from app.services.billing_rates import BillingRates, default_rates, price_for
+from app.services.billing_rates import (
+    BillingRates,
+    default_rates,
+    most_per_guest,
+    price_for,
+    price_line,
+)
 from app.services.platform import current_platform
 from app.utils.dates import resolve_dates
 
@@ -58,6 +65,7 @@ def read_platform(state: EventAgentState) -> dict[str, Any]:
             "rsvp_enabled": features.rsvp, "food_enabled": features.food_preference, "features_known": features.known,
             "rate_per_invitee": str(rates.rate_per_invitee), "gst_percent": str(rates.gst_percent),
             "rate_source": rates.rate_source, "gst_source": rates.gst_source,
+            "channel_rates": {key: str(price) for key, price in rates.channels},
         },
         "node_trace": ["read_platform"],
     }
@@ -83,25 +91,35 @@ def validate_requirements(state: EventAgentState) -> dict[str, Any]:
 def _rates(snapshot: dict[str, Any]) -> BillingRates:
     if "rate_per_invitee" not in snapshot:
         return default_rates()
-    return BillingRates(Decimal(snapshot["rate_per_invitee"]), Decimal(snapshot["gst_percent"]), snapshot["rate_source"], snapshot["gst_source"])
+    return BillingRates(
+        Decimal(snapshot["rate_per_invitee"]), Decimal(snapshot["gst_percent"]), snapshot["rate_source"], snapshot["gst_source"],
+        tuple((key, Decimal(price)) for key, price in (snapshot.get("channel_rates") or {}).items()),
+    )
 
 
 def _billing(req: EventRequirements, rates: BillingRates, notes: list[str]) -> dict[str, Any]:
-    price = f"₹{rates.rate_per_invitee} per guest + {rates.gst_percent}% GST"
+    most = most_per_guest(rates, req.invitation_type or "DIGITAL")
+    prices = dict(rates.channels)
+    if prices:
+        price = f"per guest: {price_line(prices)}, plus {rates.gst_percent}% GST"
+    else:
+        price = f"₹{most} per guest + {rates.gst_percent}% GST"
     estimate: dict[str, Any] = {
-        "rate_per_invitee": rates.rate_per_invitee, "gst_percent": rates.gst_percent,
+        "rate_per_invitee": most, "gst_percent": rates.gst_percent,
         "rate_source": rates.rate_source, "gst_source": rates.gst_source,
     }
+    if prices:
+        estimate["channel_rates"] = prices
     if req.expected_guests:
-        subtotal, gst, total = price_for(req.expected_guests, rates)
+        subtotal, gst, total = price_for(req.expected_guests, replace(rates, rate_per_invitee=most))
         estimate.update(expected_guests=req.expected_guests, subtotal=subtotal, gst=gst, total=total)
-        notes.append(f"Estimated cost for {req.expected_guests} guests: ₹{total} ({price}).")
+        notes.append(f"Estimated cost for {req.expected_guests} guests{', at most' if prices else ''}: ₹{total} ({price}).")
     unsure = ""
     if rates.rate_source == "assumed_default":
         unsure = " The rate shown is the platform's usual one: your own rate, set by the administrator, could not be read."
     if rates.gst_source == "assumed_default":
         unsure += " The GST shown is the usual rate and could not be confirmed."
-    notes.append(f"Creating the event is not charged. Invitations and printed cards are charged per guest, at {price} (an administrator may allow payment by the event's end).{unsure}")
+    notes.append(f"Creating the event is not charged. Invitations and printed cards are charged per guest, {'priced' if prices else 'at'} {price} (an administrator may allow payment by the event's end).{unsure}")
     if req.ticket_price_mentioned:
         notes.append("Ticket prices cannot be set: the administrator sets the price per guest.")
     return estimate

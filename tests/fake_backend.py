@@ -51,6 +51,7 @@ class FakeBackend:
         self.phones: dict[str, str] = {}
         self.features = {"allowEventRSVP": True, "askFoodPreference": True}
         self.platform_rate, self.gst = 3, 18
+        self.channel_rates: dict[str, float] | None = None
         self.custom_rates: dict[str, float] = {}
         self.organizer_rate_endpoint = True
         # path -> a status code (or an exception) to answer a read with instead
@@ -214,7 +215,7 @@ class FakeBackend:
             if not self.organizer_rate_endpoint:
                 return None
             custom = self.custom_rates.get(me["_id"])
-            return {"ratePerInvitee": custom if custom is not None else self.platform_rate, "gstPercent": self.gst, "custom": custom is not None}
+            return {"ratePerInvitee": custom if custom is not None else self.platform_rate, "gstPercent": self.gst, "custom": custom is not None, "rates": self.channel_rates}
         if path == "/api/users":
             wanted = params.get("search", "").casefold()
             return [u for u in organizers if wanted in u["fullName"].casefold() or wanted in u["email"]] if admin else "forbidden"

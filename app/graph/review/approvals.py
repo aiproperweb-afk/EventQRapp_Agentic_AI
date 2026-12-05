@@ -67,8 +67,12 @@ def plan_problem(plan: EventPlan, platform: Platform, now: datetime) -> str:
     if (plan.rsvp.enabled and not features.rsvp) or (plan.food_preference.enabled and not features.food_preference):
         return "The administrator has switched off something the plan uses."
     rates = platform.price(organizer_id)
-    approved = (plan.billing.rate_per_invitee, plan.billing.gst_percent)
-    if (Decimal(rates.rate_per_invitee), Decimal(rates.gst_percent)) != approved:
+    now_priced = dict(rates.channels) or None
+    if now_priced or plan.billing.channel_rates:
+        changed = now_priced != plan.billing.channel_rates or Decimal(rates.gst_percent) != plan.billing.gst_percent
+    else:
+        changed = (Decimal(rates.rate_per_invitee), Decimal(rates.gst_percent)) != (plan.billing.rate_per_invitee, plan.billing.gst_percent)
+    if changed:
         return "The price per guest or GST has changed since the plan was approved."
     return ""
 
