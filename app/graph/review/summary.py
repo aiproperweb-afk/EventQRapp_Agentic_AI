@@ -31,6 +31,7 @@ def render_summary(plan: dict[str, Any], revision: int) -> str:
         ("Ends", when(p.schedule.end), source("end_time")),
         ("Time zone", p.schedule.time_zone, source("time_zone")),
         ("Invitations", _KINDS[p.invitation_type], source("invitation_type")),
+        *([("Card design", p.card.name, "made for this kind of event")] if p.card else []),
         ("RSVP", f"until {date_label(p.rsvp.last_date)}" if p.rsvp.last_date else "No", source("rsvp")),
         ("Food preference", ", ".join(p.food_preference.options) or "Not asked", source("food_preference")),
         ("Description", p.description or "None", source("description") if p.description else "from you"),

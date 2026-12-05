@@ -54,6 +54,9 @@ def plan_problem(plan: EventPlan, platform: Platform, now: datetime) -> str:
         return "The event type is not matched to an active one on the platform."
     if chosen.subcategories and plan.category.subcategory_id not in {s.id for s in chosen.subcategories}:
         return "The kind of event is no longer available."
+    cards = platform.cards()
+    if plan.card and cards is not None and plan.card.card_id not in {str(c["_id"]) for c in cards}:
+        return "The card design is no longer available."
     organizer_id = plan.organizer.organizer_id if plan.organizer else None
     if platform.user.role == "ADMIN":
         if not organizer_id or platform.organizer(organizer_id) is None:

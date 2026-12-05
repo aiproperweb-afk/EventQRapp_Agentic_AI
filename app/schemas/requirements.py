@@ -53,7 +53,7 @@ class SessionRequirement(BaseModel):
 # every detail the assistant needs an answer for, in the order it asks. Nothing here is filled in on the user's behalf.
 QUESTION_ORDER = (
     "organizer", "title", "category", "subcategory", "date", "start_time", "end_time", "location", "host_name", "contact_number",
-    "invitation_type", "rsvp", "rsvp_last_date", "food", "food_options", "session_choice", "sessions", "sessions_confirm", "session_order", "expected_guests",
+    "invitation_type", "card", "rsvp", "rsvp_last_date", "food", "food_options", "session_choice", "sessions", "sessions_confirm", "session_order", "expected_guests",
     "description", "description_confirm",
 )
 _ALWAYS_ASKED = ("title", "category", "date", "start_time", "end_time", "location", "host_name", "contact_number", "invitation_type")
@@ -63,7 +63,7 @@ _TEXT_FIELDS = (
 )
 _MERGED = (
     *_TEXT_FIELDS, "expected_guests", "session_count", "invitation_type", "rsvp", "food", "session_choice", "description_choice",
-    "description_suggestion", "category_id", "subcategory_id", "organizer_id",
+    "description_suggestion", "category_id", "subcategory_id", "organizer_id", "card_choice", "card_id", "card_name",
 )
 
 
@@ -108,6 +108,10 @@ class EventRequirements(BaseModel):
     category_id: str | None = None
     subcategory_id: str | None = None
     organizer_id: str | None = None
+    # the card design: what the user picked, and the platform's card it was matched to (asked only when there are several)
+    card_choice: str | None = None
+    card_id: str | None = None
+    card_name: str | None = None
 
     @model_validator(mode="before")
     @classmethod

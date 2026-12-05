@@ -47,6 +47,7 @@ class FakeBackend:
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.categories: list[dict[str, Any]] = CATEGORIES
+        self.cards: list[dict[str, Any]] = []
         self.phones: dict[str, str] = {}
         self.features = {"allowEventRSVP": True, "askFoodPreference": True}
         self.platform_rate, self.gst = 3, 18
@@ -203,6 +204,8 @@ class FakeBackend:
             return me
         if path == "/api/v1/categories":
             return self.categories
+        if path == "/api/v1/templates":
+            return self.cards
         if path == "/api/v1/settings/event-features":
             return self.features
         if path == "/api/v1/settings/pricing":

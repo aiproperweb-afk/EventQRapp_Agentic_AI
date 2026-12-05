@@ -71,6 +71,13 @@ class CategoryPlan(PlanModel):
         return self
 
 
+class CardPlan(PlanModel):
+    """The card design made for this kind of event."""
+
+    card_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+
+
 class OrganizerPlan(PlanModel):
     """Whose event it is (set from the sign-in, or by an administrator choosing an organizer)."""
 
@@ -166,6 +173,8 @@ class EventPlan(PlanModel):
     description: str | None = Field(default=None, max_length=DESCRIPTION_MAX_LENGTH)
     category: CategoryPlan
     organizer: OrganizerPlan | None = None
+    # left out when there is no card for this kind of event: the platform then uses its standard one
+    card: CardPlan | None = Field(default=None, exclude_if=lambda value: value is None)
     location: LocationPlan
     host: HostPlan
     schedule: SchedulePlan

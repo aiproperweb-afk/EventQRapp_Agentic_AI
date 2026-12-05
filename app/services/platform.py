@@ -15,6 +15,7 @@ from app.schemas.tools import Category, CurrentUser, EventFeatures, Organizer
 from app.services.billing_rates import BillingRates, default_rates
 from app.tools.custom.backend import BackendClient, BackendError
 from app.tools.custom.billing import get_price
+from app.tools.custom.cards import search_cards
 from app.tools.custom.categories import search_categories
 from app.tools.custom.features import get_event_features
 from app.tools.custom.user import find_organizers, get_organizer
@@ -31,6 +32,10 @@ class Platform:
 
     def categories(self) -> list[Category] | None:
         """None when the list is not available."""
+        return None
+
+    def cards(self) -> list[dict] | None:
+        """The card designs. None when they cannot be read."""
         return None
 
     def features(self) -> EventFeatures:
@@ -70,6 +75,9 @@ class BackendPlatform(Platform):
 
     def categories(self) -> list[Category] | None:
         return self._once("categories", lambda: search_categories(self.client), None)
+
+    def cards(self) -> list[dict] | None:
+        return self._once("cards", lambda: search_cards(self.client), None)
 
     def features(self) -> EventFeatures:
         return self._once("features", lambda: get_event_features(self.client), EventFeatures(known=False))

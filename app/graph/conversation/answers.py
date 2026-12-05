@@ -216,6 +216,8 @@ def read_answer(name: str, value: str, current: dict[str, Any], today: date) -> 
     if name == "contact_number":
         digits = normalise_phone(value)
         return ({"contact_number": digits}, None) if digits else _again("That has no phone number in it.")
+    if name == "card":  # matched against the platform's cards afterwards
+        return {"card_choice": value, "card_id": None, "card_name": None}, None
     if name == "invitation_type":
         if re.search(r"\bboth\b", plain) or (re.search(r"\bdigital", plain) and re.search(r"\bprint", plain)):
             return {"invitation_type": "BOTH"}, None

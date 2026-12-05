@@ -21,7 +21,7 @@ from app.utils.phone import is_valid_phone, normalise_phone
 MAX_QUESTIONS_PER_ROUND = 4
 # these make sense only once the details they depend on are known
 _WHEN = ("date", "start_time", "end_time")
-_WAITS_FOR = {"rsvp_last_date": ("date",), "sessions": _WHEN, "sessions_confirm": _WHEN, "session_order": _WHEN}
+_WAITS_FOR = {"card": ("category", "subcategory", "invitation_type", "title"), "rsvp_last_date": ("date",), "sessions": _WHEN, "sessions_confirm": _WHEN, "session_order": _WHEN}
 _INVITATIONS = {"DIGITAL": "Digital (e-mail and WhatsApp)", "PRINT": "Printed cards", "BOTH": "Both digital and printed"}
 YES_NO = (("yes", "Yes"), ("no", "No"))
 
@@ -85,6 +85,8 @@ def _definition(name: str, req: EventRequirements, platform: Platform, today: da
         return "Contact", "Which 10-digit number can guests call?", "phone", options
     if name == "invitation_type":
         return "Invitations", "How will guests be invited?", "choice", list(_INVITATIONS.items())
+    if name == "card":
+        return "Card design", "Which card design should it use?", "choice", []  # the cards come from the platform match
     if name == "rsvp":
         return "RSVP", "Should guests accept or decline the invitation (RSVP)?", "choice", list(YES_NO)
     if name == "rsvp_last_date":
@@ -166,7 +168,7 @@ def build_questions(missing: list[str], requirements: dict[str, Any], platform: 
         questions.append(Question(
             id=name, header=header, type=kind, text=" ".join(filter(None, (reason, text))),
             options=[Option(value=value, label=unique[value]) for value in dict.fromkeys(v for v, _ in options)],
-            allow_custom=name not in ("invitation_type", "rsvp", "food", "session_choice", "session_order"),
+            allow_custom=name not in ("invitation_type", "card", "rsvp", "food", "session_choice", "session_order"),
             required=name != "expected_guests",
         ))
     return questions
@@ -198,6 +200,7 @@ def summary(requirements: dict[str, Any], unusable: tuple[str, ...] | list[str] 
     add("Host", req.host_name, "host_name")
     add("Contact number", req.contact_number, "contact_number")
     add("Invitations", req.invitation_type and _INVITATIONS[req.invitation_type], "invitation_type")
+    add("Card design", req.card_name, "card")
     if req.rsvp is not None and req.invitation_type != "PRINT":
         last = resolve_dates(req.rsvp_last_date or "", today or date.today())
         until = f", until {date_label(last.start)}" if req.rsvp and last and "rsvp_last_date" not in unusable else ""

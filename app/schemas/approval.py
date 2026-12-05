@@ -9,7 +9,7 @@ from app.schemas.requirements import QUESTION_ORDER, EventRequirements
 
 ApprovalStatus = Literal["pending", "approved", "rejected", "superseded"]
 # platform ids are found by matching, never set by a change the user asks for
-_SET_BY_MATCHING = frozenset({"category_id", "subcategory_id", "organizer_id"})
+_SET_BY_MATCHING = frozenset({"category_id", "subcategory_id", "organizer_id", "card_id", "card_name"})
 
 
 class Decision(StrEnum):

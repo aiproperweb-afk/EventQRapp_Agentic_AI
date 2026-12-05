@@ -10,6 +10,7 @@ from app.schemas.requirements import EventRequirements
 from app.schemas.tools import Organizer
 from app.services.platform import Platform
 from app.services.privacy import mask_email
+from app.tools.custom.cards import cards_for
 from app.tools.custom.categories import match_category, names_in
 
 Problems = dict[str, dict[str, Any]]
@@ -95,9 +96,29 @@ def _organizer(req: EventRequirements, platform: Platform, problems: Problems) -
     return {"organizer_id": None}
 
 
+def _card(req: EventRequirements, platform: Platform, problems: Problems) -> dict[str, object]:
+    """The one card made for this kind of event is taken; of several the user chooses; with none the platform's standard card is used."""
+    update: dict[str, object] = {"card_id": None, "card_name": None}
+    # which cards fit depends on the kind of event and on how guests are invited
+    if not req.category_id or not req.invitation_type or {"category", "subcategory", "organizer"} & set(problems):
+        return update
+    found = cards_for(
+        platform.cards() or [], req.category_id, req.subcategory_id, req.organizer_id, req.invitation_type, req.title or ""
+    )
+    if not found:
+        return update
+    wanted = (req.card_choice or "").strip().casefold()
+    chosen = found[0] if len(found) == 1 else next((c for c in found if wanted in (c[0].casefold(), c[1].casefold())), None)
+    if chosen:
+        return {"card_id": chosen[0], "card_name": chosen[1]}
+    problems["card"] = candidate("There is more than one card for this kind of event.", *found)
+    return update
+
+
 def match_platform_details(requirements: dict, platform: Platform, text: str) -> tuple[dict, Problems]:
     """(the requirements with platform ids filled in, what still has to be asked: the reason and the choices)."""
     req = EventRequirements.model_validate(requirements)
     problems: Problems = {}
     update = {**_category(req, platform, text, problems), **_organizer(req, platform, problems)}
-    return req.model_copy(update=update).model_dump(), problems
+    matched = req.model_copy(update=update)
+    return matched.model_copy(update=_card(matched, platform, problems)).model_dump(), problems

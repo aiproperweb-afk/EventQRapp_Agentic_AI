@@ -45,7 +45,7 @@ def rsvp_closes(plan: EventPlan) -> datetime:
 def event_payload(plan: EventPlan, *, as_admin: bool) -> dict[str, Any]:
     """The body of `createEventSchema` for an approved plan, with what Add Event sends for what the plan does not ask.
 
-    No card design, banner, logo or price is sent: the platform chooses the standard card and applies the administrator's price.
+    The card made for this kind of event is sent when there is one. No banner, logo or price is sent: without a card the platform uses its standard one, and it applies the administrator's price.
     """
     category, food = plan.category, plan.food_preference
     body: dict[str, Any] = {
@@ -72,6 +72,8 @@ def event_payload(plan: EventPlan, *, as_admin: bool) -> dict[str, Any]:
         "cardDisplay": {"title": True, "qr": True, "dateTime": True, "location": True, "inviteeName": False},
         "media": {"logoKey": ""},
     }
+    if plan.card:
+        body["templateId"] = plan.card.card_id
     if as_admin:
         organizer = plan.organizer.organizer_id if plan.organizer else None
         if not organizer:

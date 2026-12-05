@@ -27,7 +27,7 @@ _ID = r"[0-9a-fA-F]{24}"
 ALLOWED_READS = tuple(
     re.compile(pattern)
     for pattern in (
-        r"/api/users/profile", r"/api/v1/categories", r"/api/v1/settings/event-features", r"/api/v1/settings/pricing",
+        r"/api/users/profile", r"/api/v1/categories", r"/api/v1/templates", r"/api/v1/settings/event-features", r"/api/v1/settings/pricing",
         r"/api/v1/billing/rate", r"/api/users", rf"/api/users/{_ID}", rf"/api/users/{_ID}/rate",
         # reading back what the agent created (the write tools ask only about the event of the approved plan)
         rf"/api/v1/events/{_ID}", rf"/api/v1/events/{_ID}/sessions",

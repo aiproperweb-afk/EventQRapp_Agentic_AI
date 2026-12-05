@@ -158,7 +158,9 @@ def draft_plan(state: EventAgentState) -> dict[str, Any]:
     if not req.category_id:
         notes.append("The category is not yet matched to the platform's catalogue.")
     billing = _billing(req, _rates(snapshot), notes)
-    notes.append("No card template is chosen here, and entry rules keep Add Event's defaults: check both in the app before sending invitations.")
+    if not req.card_id:
+        notes.append("No card is made for this kind of event yet, so the standard card is used.")
+    notes.append("Entry rules keep Add Event's defaults: check them and the card in the app before sending invitations.")
     notes.append("The event is live as soon as it is created. Guests receive nothing until invitations are sent from the app.")
 
     given = ("title", "category", "location", "date", "start_time", "end_time", "host_name", "contact_number", "invitation_type", "sessions")
@@ -189,6 +191,8 @@ def draft_plan(state: EventAgentState) -> dict[str, Any]:
         "provenance": provenance,
         "notes": notes,
     }
+    if req.card_id:
+        draft["card"] = {"card_id": req.card_id, "name": req.card_name}
     return {"event_plan": draft, "node_trace": ["draft_plan"]}
 
 
