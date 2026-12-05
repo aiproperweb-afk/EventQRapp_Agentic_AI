@@ -1,4 +1,4 @@
-# LGPSM Agentic AI
+# EventQRapp Agentic AI
 
 Python service for LGPSM, built with FastAPI and LangGraph.
 
