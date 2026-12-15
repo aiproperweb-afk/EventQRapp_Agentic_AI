@@ -452,7 +452,11 @@ def apply_answers(state: EventAgentState) -> dict[str, Any]:
         ruled = read_by_rules(normalize_indic(rest)).model_dump(exclude_unset=True)
         about_sessions = {"date", "start_time", "end_time", "ends_next_day", "title", "location"} if asked & {"sessions", "sessions_confirm"} else set()
         for name, value in ruled.items():
-            if name not in asked | about_sessions and value not in (None, [], False) and not _settled(requirements, name):
+            if name == "organizer_name" and "organizer" not in asked and value and value != requirements.get("organizer_name"):
+                # an administrator naming another organizer replaces the earlier one, as in a message without answers
+                # (EventRequirements.merge_with); the one found before no longer stands and is looked for again
+                requirements["organizer_name"], requirements["organizer_id"] = value, None
+            elif name not in asked | about_sessions and value not in (None, [], False) and not _settled(requirements, name):
                 requirements[name] = value
         _read_further(beyond, pending, requirements, candidates, read, skip=asked, answered=own_words)
 
