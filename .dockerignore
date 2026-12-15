@@ -1,0 +1,47 @@
+# Version control and editors
+.git
+.gitignore
+.gitattributes
+.idea
+.vscode
+
+# Secrets: the environment is injected at runtime by Docker Compose, never baked into the image
+.env
+.env.*
+!.env.example
+
+# Python artifacts
+.venv
+venv
+env
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+htmlcov
+*.egg-info
+build
+dist
+
+# Not needed at runtime
+tests
+notebooks
+evaluation
+design
+docs
+.ipynb_checkpoints
+
+# Docker files themselves, logs and temporary files
+Dockerfile
+docker-compose*.yml
+.dockerignore
+*.log
+*.tmp
+*.bak
+*.swp
+.DS_Store
+Thumbs.db

@@ -194,3 +194,257 @@ call `use_model(True)` to use Ollama. No MongoDB or internet is needed.
   sessions are created through the backend). Give it its own database user.
 - **Keep `agent_writes`:** a record that is removed would let the same event or session be created again.
 - **Retention:** messages expire after `AGENT_MESSAGE_RETENTION_DAYS` (90); thread locks expire; threads, approvals and write records do not. Messages contain what people typed: shorten the period if the policy asks for it.
+
+## Production Deployment Using Docker on Ubuntu VPS
+
+The service runs as one container (`api`, built from `Dockerfile`, defined in `docker-compose.yml`). MongoDB and Google Gemini are
+**external**: there is no database or model container. The container listens on `0.0.0.0:8000` inside Docker, but Compose publishes
+it only on the VPS's loopback (`127.0.0.1:8000`), so only the VPS's Nginx can reach it.
+
+Where a command runs is marked: **[VPS]** on the Ubuntu server (over SSH), **[LOCAL]** on your own development machine.
+
+Verified from the code: the entry point is `app.main:app`; configuration is read from `AGENT_*` environment variables (and a `.env`
+file, which the image does not contain); there is no startup or shutdown hook, and no local file is written, so no volume is
+needed; the per-person rate limits are counted in memory per process, so the container deliberately runs **one** Uvicorn worker.
+
+### 1. Docker Engine prerequisites **[VPS]**
+
+Ubuntu 22.04 or 24.04, a user with `sudo`, and outbound internet access (to MongoDB, Google AI and the LGPSM backend).
+Install Docker Engine from Docker's official apt repository:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl git
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}") stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+sudo apt-get update
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo systemctl enable --now docker
+```
+
+Optional, so `sudo` is not needed for Docker (log out and in again afterwards; note that this gives the user root-equivalent power):
+
+```bash
+sudo usermod -aG docker $USER
+```
+
+### 2. Verify Docker Compose **[VPS]**
+
+Compose v2 is installed as a plugin by the step above (the command is `docker compose`, with a space).
+
+```bash
+docker --version
+docker compose version
+sudo docker run --rm hello-world
+```
+
+### 3. Clone the repository **[VPS]**
+
+```bash
+sudo mkdir -p /opt/eventqrapp && sudo chown $USER:$USER /opt/eventqrapp
+git clone <YOUR_REPOSITORY_URL> /opt/eventqrapp/EventQRapp_Agentic_AI
+cd /opt/eventqrapp/EventQRapp_Agentic_AI
+```
+
+### 4. Create and configure `.env` **[VPS]**
+
+`.env` is ignored by git and by `.dockerignore`; it is never part of the image. Compose passes it to the container when it starts.
+Never commit it, paste it into chat or e-mail, or put it in a ticket. Use one of the two ways below.
+
+**Option A: create it on the VPS (simplest)** **[VPS]**
+
+```bash
+cp .env.example .env
+chmod 600 .env
+nano .env
+```
+
+**Option B: copy a file you prepared on your own machine, over SSH** **[LOCAL]**
+
+```bash
+scp .env <vps_user>@<VPS_PUBLIC_IP>:/opt/eventqrapp/EventQRapp_Agentic_AI/.env
+```
+
+Then on the **[VPS]**, restrict it so only your user can read it, and check git does not see it:
+
+```bash
+chmod 600 /opt/eventqrapp/EventQRapp_Agentic_AI/.env
+cd /opt/eventqrapp/EventQRapp_Agentic_AI && git status --short    # .env must not be listed
+```
+
+The `.env` for your own machine usually points at Ollama and a local MongoDB; the VPS needs its own file with the production values below.
+
+Set at least these (all names start with `AGENT_`; do not put quotes around values):
+
+| Variable | Production value |
+|---|---|
+| `AGENT_LLM_PROVIDER` | `google` |
+| `AGENT_LLM_MODEL` | a Google model name (the default is an Ollama one and is refused) |
+| `AGENT_PRODUCTION_LLM_API_KEY` | your Google AI API key |
+| `AGENT_MONGO_URI` | the remote MongoDB connection string (use a database user of its own) |
+| `AGENT_MONGO_DATABASE_NAME` | `lgpsm_agent` (or your own name) |
+| `AGENT_LGPSM_BACKEND_BASE_URL` | the LGPSM backend. **Approving a plan creates real events there** |
+| `AGENT_CORS_ORIGINS` | the exact web addresses allowed to call the service, e.g. `https://app.example.com` |
+| `AGENT_ENABLE_PLAIN_CHAT` | `false` (it has no sign-in) |
+
+`AGENT_LLM_BASE_URL` (Ollama) is not used with `google`. Do not use `localhost` in `AGENT_MONGO_URI`: inside the container it means the
+container itself, not the VPS. Check the MongoDB provider (e.g. Atlas) allows connections from the VPS's public IP.
+
+### 5. Build the image **[VPS]**
+
+The image is built from `python:3.12-slim` and leaves out the development tools listed in `requirements.txt` (pytest, pytest-asyncio, ipykernel, ruff), which the application does not import. Run the tests and lint from your development environment, not in the container.
+
+```bash
+docker compose build
+```
+
+### 6. Start the application **[VPS]**
+
+```bash
+docker compose up -d
+```
+
+### 7. Check container status **[VPS]**
+
+```bash
+docker compose ps          # STATUS shows "healthy" after about 20-30 seconds
+docker inspect --format '{{.State.Health.Status}}' eventqrapp-agent
+```
+
+### 8. View logs **[VPS]**
+
+Logs are JSON lines on standard output; Docker keeps at most 5 files of 10 MB.
+
+```bash
+docker compose logs -f --tail=100 api
+```
+
+### 9. Test the health endpoints **[VPS]**
+
+```bash
+curl -s http://127.0.0.1:8000/api/health
+curl -s -i http://127.0.0.1:8000/api/health/ready
+```
+
+`/api/health` answers `{"status":"ok",...}` while the process is up. `/api/health/ready` returns 200 with `"status":"ready"` when MongoDB and
+the LGPSM backend answer (the model is reported, not required), otherwise 503 `not_ready` with the failing check (`database`,
+`platform`). The health check in `docker-compose.yml` uses only `/api/health`, so a short outage elsewhere does not mark the container
+unhealthy. These calls write nothing. Do not test by creating events.
+
+Confirm the port is not public (from your **[LOCAL]** machine; this should fail or time out):
+
+```bash
+curl --max-time 5 http://<VPS_PUBLIC_IP>:8000/api/health
+```
+
+### 10. Restart the application **[VPS]**
+
+```bash
+docker compose restart api
+```
+
+After editing `.env`, recreate the container instead (a restart does not re-read it):
+
+```bash
+docker compose up -d --force-recreate
+```
+
+`restart: unless-stopped` restarts the container if the process dies and after a VPS reboot (Docker is enabled at boot). To test it:
+`docker kill eventqrapp-agent`, then `docker compose ps` shows it start again within seconds. A container you stopped on purpose with `docker compose stop` stays stopped.
+
+### 11. Update after Git changes
+
+On your **[LOCAL]** machine, push the change:
+
+```bash
+git push origin main
+```
+
+Then on the **[VPS]**:
+
+```bash
+cd /opt/eventqrapp/EventQRapp_Agentic_AI
+git pull
+docker compose up -d --build
+docker image prune -f
+curl -s http://127.0.0.1:8000/api/health/ready
+```
+
+### 12. Stop the application **[VPS]**
+
+```bash
+docker compose stop      # stop, keep the container
+docker compose down      # stop and remove the container (nothing is lost: state is in MongoDB)
+```
+
+### 13. Troubleshooting common Docker errors **[VPS]**
+
+| Symptom | Likely cause and fix |
+|---|---|
+| `permission denied ... /var/run/docker.sock` | The user is not in the `docker` group: use `sudo`, or add the user and log in again. |
+| `env file .../.env not found` | Create it: `cp .env.example .env`. |
+| `Bind for 127.0.0.1:8000 failed: port is already allocated` | Something else uses port 8000: `sudo ss -ltnp \| grep 8000`. Stop it, or change the left-hand port in `docker-compose.yml` (and in Nginx). |
+| Container restarts in a loop | `docker compose logs --tail=100 api`. A `ValidationError` names a bad `AGENT_*` value (e.g. a number out of range). |
+| `/api/health/ready` is 503, `database` false | `AGENT_MONGO_URI` wrong, user/password wrong, or the VPS IP is not allowed in the provider's network access list. `localhost` will not work. |
+| `/api/health/ready` is 503, `platform` false | The LGPSM backend address is wrong or the backend is down. |
+| `model` false in `/ready` | With `google`, the API key is empty or `AGENT_LLM_MODEL` is still the Ollama default. |
+| Browser calls fail with a CORS error | Add the exact origin (scheme and host, no trailing path) to `AGENT_CORS_ORIGINS`, then `docker compose up -d --force-recreate`. |
+| `.env` change has no effect | Recreate the container: `docker compose up -d --force-recreate`. |
+| Build fails while installing packages | Check the network and disk (`df -h`); retry `docker compose build --no-cache`. |
+| Disk fills with images | `docker image prune -f` (and `docker builder prune -f`). |
+
+### 14. Nginx reverse proxy configuration **[VPS]**
+
+This repository does not change your Nginx. Add a server block like the following (e.g. `/etc/nginx/sites-available/eventqrapp-agent`,
+linked into `sites-enabled`), replacing the domain name:
+
+```nginx
+server {
+    listen 80;
+    server_name agent.example.com;
+
+    client_max_body_size 5m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # a run can make several model calls
+        proxy_connect_timeout 10s;
+        proxy_send_timeout    300s;
+        proxy_read_timeout    300s;
+    }
+}
+```
+
+Do not add CORS headers in Nginx: the application already sets them from `AGENT_CORS_ORIGINS`. Then:
+
+```bash
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+### 15. HTTPS guidance **[VPS]**
+
+Point the domain's DNS `A` record at the VPS, open ports 80 and 443 in the firewall (and keep 8000 closed), then use Let's Encrypt:
+
+```bash
+sudo ufw allow OpenSSH
+sudo ufw allow 'Nginx Full'
+sudo ufw enable
+sudo apt-get install -y certbot python3-certbot-nginx
+sudo certbot --nginx -d agent.example.com
+sudo certbot renew --dry-run
+```
+
+Certbot adds the `listen 443 ssl` block and the redirect from HTTP to HTTPS. Access tokens travel in the `Authorization` header, so the
+service must only be reached over HTTPS. Afterwards set the web app's API address to `https://agent.example.com`, and keep
+`AGENT_CORS_ORIGINS` to the exact `https://` addresses of the website. Docker publishes ports through its own firewall rules that `ufw` does not
+filter, which is why the Compose file binds to `127.0.0.1`: do not change it to `8000:8000`.

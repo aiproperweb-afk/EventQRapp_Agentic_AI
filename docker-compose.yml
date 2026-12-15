@@ -1,0 +1,32 @@
+# Single FastAPI service. MongoDB (AGENT_MONGO_URI) and Google Gemini are external: no database or model container here.
+# All settings and secrets come from the .env file next to this file (never baked into the image).
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: eventqrapp-agentic-ai:latest
+    container_name: eventqrapp-agent
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      # published on the VPS loopback only; the host's Nginx proxies public traffic to it
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      # liveness route (app/api/routes/health.py, mounted under /api); python is used because the slim image has no curl
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+# No named volume: the service writes no local files (state lives in the external MongoDB).
