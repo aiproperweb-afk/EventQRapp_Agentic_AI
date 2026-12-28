@@ -160,6 +160,16 @@ def test_a_guest_needs_an_email_or_a_mobile(tasks: Harness) -> None:
     assert "needs an e-mail address or a mobile number" in again["reply"] and changes(tasks) == []
 
 
+def test_a_print_only_event_takes_a_guest_with_no_contact(tasks: Harness) -> None:
+    tasks.backend.events[SUMMIT]["invitationType"] = "PRINT"
+    first = tasks.send("add a guest to Soil Summit").json()
+
+    asked = tasks.answer(first["thread_id"], person_name="Ravi", person_email="SKIP", person_phone="SKIP", guest_count="1").json()
+    yes(tasks, asked)
+
+    assert changes(tasks) == [("POST", f"/api/v1/events/{SUMMIT}/invitees", {"name": "Ravi", "guestCount": 1})]
+
+
 def test_the_guest_to_remove_is_chosen_when_two_match(tasks: Harness) -> None:
     tasks.backend.guests[SUMMIT] = [
         {"_id": "690000000000000000000001", "name": "Ravi Kumar", "email": "ravi@example.com"},

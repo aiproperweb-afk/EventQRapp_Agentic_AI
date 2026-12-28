@@ -396,7 +396,8 @@ def _add_guest(task: Task, platform: Platform) -> Plan:
         return Ask(questions, note)
     email = "" if values["person_email"] == SKIP else values["person_email"].strip().lower()
     phone = "" if values["person_phone"] == SKIP else normalise_phone(values["person_phone"])
-    if not (email or phone):
+    # a print-only event sends nothing, so there both are optional (the server applies the same rule)
+    if not (email or phone) and event.get("invitationType") != "PRINT":
         del values["person_email"], values["person_phone"]
         return Ask(_contact_questions(task)[0], "A guest needs an e-mail address or a mobile number.")
     name = " ".join(values["person_name"].split())[:100]
